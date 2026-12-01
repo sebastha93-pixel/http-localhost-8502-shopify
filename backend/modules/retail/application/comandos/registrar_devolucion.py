@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Dict, List, Mapping, Optional
+from typing import Dict, List, Mapping, Optional, Sequence
 
 from sqlalchemy import text
 
@@ -63,6 +63,44 @@ class ResultadoDevolucion:
     saldo_codigo: Optional[str] = None
 
 
+def _sin_acreditar_fuera(vendidas: List[LineaVendida], ya: Mapping[str, int],
+                        seleccion: Mapping[str, int],
+                        en_siigo: Mapping[str, int], notas: Sequence[str]) -> None:
+    """Para la devolución si lo pedido ya se acreditó en Siigo por fuera del POS.
+
+    Por referencia, lo que ya no se puede devolver es el MAYOR entre lo que el
+    POS devolvió (`ya`) y lo que las notas de Siigo acreditaron (`en_siigo`).
+    No la suma: una devolución del POS en efectivo sale con nota de Postventa,
+    sin la marca «POS», y sumar la contaría dos veces.
+
+    Sólo habla cuando es Siigo el que explica el bloqueo (`en_siigo > ya`). Si
+    no, decide el agregado con su mensaje de siempre. Va ANTES y con su propio
+    mensaje: «de esa referencia ya se devolvió todo» confundiría a la cajera,
+    que en el POS no ve ninguna devolución.
+    """
+    norm = lambda m: {str(k).strip().upper(): int(v) for k, v in m.items()}  # noqa: E731
+    siigo, ya_up = norm(en_siigo), norm(ya)
+    if not any(v > 0 for v in siigo.values()):
+        return
+    vendido: Dict[str, int] = {}
+    for l in vendidas:
+        k = l.sku.strip().upper()
+        vendido[k] = vendido.get(k, 0) + l.cantidad
+    choca = []
+    for sku, n in seleccion.items():
+        k = str(sku).strip().upper()
+        if int(n) <= 0 or siigo.get(k, 0) <= ya_up.get(k, 0):
+            continue
+        if int(n) > vendido.get(k, 0) - max(ya_up.get(k, 0), siigo.get(k, 0)):
+            choca.append(sku)
+    if choca:
+        raise ReglaDeNegocio(
+            f"{', '.join(sorted(choca))}: esta prenda ya se devolvió en Siigo con "
+            "una nota crédito hecha por fuera del POS"
+            + (f" ({', '.join(notas)})" if notas else "")
+            + ". No se puede devolver otra vez: consulta con la oficina.")
+
+
 class RegistrarDevolucion:
     def __init__(self, uow) -> None:
         self._uow = uow
@@ -71,8 +109,16 @@ class RegistrarDevolucion:
                        seleccion: Mapping[str, int], motivo: str,
                        reembolso: str, usuario_id: str,
                        ahora: datetime,
-                       caja_id: Optional[str] = None) -> ResultadoDevolucion:
+                       caja_id: Optional[str] = None,
+                       acreditado_en_siigo: Optional[Mapping[str, int]] = None,
+                       notas_fuera: Sequence[str] = ()) -> ResultadoDevolucion:
         """`caja_id` es la caja DONDE se devuelve; sin ella, la de la venta.
+
+        `acreditado_en_siigo`: `{SKU: unidades}` que TODAS las notas crédito de
+        Siigo ya acreditaron de esta venta. Se bloquea el mayor entre eso y lo
+        que el POS ya devolvió. Sin mirarlo, el POS le dio a una clienta saldo
+        por una prenda que ya había devuelto en Siigo (ARRT-576, 26-nov-2026).
+        `notas_fuera`: los números de las que no hizo el POS, para el mensaje.
 
         Con dos tiendas no son la misma: la clienta compra en Florida y
         devuelve en Arrayanes. La plata sale del cajón que la cajera tiene
@@ -124,6 +170,8 @@ class RegistrarDevolucion:
 
             vendidas, variantes = await self._lineas_vendidas(t, venta_id)
             ya = await self._ya_devuelto(t, venta_id)
+            _sin_acreditar_fuera(vendidas, ya, seleccion,
+                                 acreditado_en_siigo or {}, notas_fuera)
 
             # EL TURNO ABIERTO DE **ESTA CAJA**, no de cualquiera. Una
             # devolución en efectivo sale del cajón que la cajera tiene

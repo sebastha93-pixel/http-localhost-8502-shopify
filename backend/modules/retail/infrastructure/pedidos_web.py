@@ -111,13 +111,25 @@ def _fecha(iso: Optional[str]) -> Optional[datetime]:
 def factura_de(pedido: str, fecha: str, *, paginas: int = 12) -> Optional[dict]:
     """La factura de Siigo del pedido `pedido`, hecho el día `fecha`
     (`AAAA-MM-DD`, hora de Bogotá). `None` si todavía no está facturado."""
+    return next(iter(facturas_de(pedido, fecha, paginas=paginas, primera=True)),
+                None)
+
+
+def facturas_de(pedido: str, fecha: str, *, paginas: int = 12,
+                primera: bool = False) -> List[dict]:
+    """TODAS las facturas de Siigo que nombran el pedido en esa ventana.
+
+    Para adoptar una factura re-emitida no basta la primera que aparezca:
+    puede haber una anulada, o el pedido partido en dos facturas.
+    """
     from backend.services.siigo import siigo_get
 
     pedido = str(pedido).strip().lstrip("#")
     if not pedido.isdigit():
-        return None
+        return []
     desde = datetime.strptime(fecha, "%Y-%m-%d").date()
     marca = re.compile(rf"Orden\s*N\S*\s*:?\s*{pedido}\b", re.I)
+    halladas: List[dict] = []
     for pagina in range(1, paginas + 1):
         if pagina > 1:
             time.sleep(1.1)        # la cuenta aguanta ~1 petición por segundo
@@ -129,7 +141,9 @@ def factura_de(pedido: str, fecha: str, *, paginas: int = 12) -> Optional[dict]:
         filas = (r.get("results") or []) if isinstance(r, dict) else []
         for f in filas:
             if marca.search(f.get("observations") or ""):
-                return f
+                halladas.append(f)
+                if primera:
+                    return halladas
         if len(filas) < 100:
             break
-    return None
+    return halladas

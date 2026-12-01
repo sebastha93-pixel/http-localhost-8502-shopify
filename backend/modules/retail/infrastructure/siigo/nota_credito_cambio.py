@@ -17,7 +17,7 @@ esas líneas: si no cuadra al centavo, Siigo rechaza el documento.
 from __future__ import annotations
 
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Dict, Optional
+from typing import Dict, Optional, Sequence
 
 from backend.modules.retail.infrastructure.siigo.factura_venta import (
     IVA_19_ID,
@@ -91,10 +91,18 @@ def _total_de(it: dict, cantidad: int) -> Decimal:
 def construir_nota_credito_cambio(*, factura: dict, devueltas: Dict[str, int],
                                   documento_id: int, fecha: str, marca: str,
                                   bodega_id: Optional[int] = None,
-                                  estampar: bool = False) -> dict:
+                                  estampar: bool = False,
+                                  ya_acreditadas: Optional[Dict[str, int]] = None,
+                                  notas_previas: Sequence[str] = ()) -> dict:
     """El cuerpo de `POST /credit-notes` por las prendas devueltas.
 
     `devueltas`: `{código: cantidad}`. `factura`: `GET /invoices/{id}`.
+
+    `ya_acreditadas`: `{código: unidades}` que OTRAS notas crédito de Siigo ya
+    acreditaron de esta factura (`acreditado_en_siigo`). Se descuentan de lo
+    que la factura trae: una prenda vendida una vez se acredita una vez. Sin
+    esto Siigo acepta la segunda nota y la clienta cobra dos saldos por la
+    misma prenda (ARRT-576: NC-1-7766 a mano + NC-1-7797 del POS, nov-2026).
     """
     if not factura or not factura.get("id"):
         raise FacturaInvalida("no hay factura que acreditar")
@@ -104,14 +112,24 @@ def construir_nota_credito_cambio(*, factura: dict, devueltas: Dict[str, int],
         # con un `invalid_document` que no explica nada.
         raise FacturaInvalida(
             f"la DIAN todavía no valida la factura {factura.get('name', '')}")
-    faltan = {str(k).upper(): int(v) for k, v in devueltas.items() if int(v) > 0}
+    faltan = {str(k).strip().upper(): int(v) for k, v in devueltas.items() if int(v) > 0}
     if not faltan:
         raise FacturaInvalida("la devolución no trae prendas")
 
+    pedidas = dict(faltan)
+    ya = {str(k).strip().upper(): int(v) for k, v in (ya_acreditadas or {}).items()
+          if int(v) > 0}
     lineas, total = [], Decimal("0")
     for it in factura.get("items") or []:
-        codigo = str(it.get("code") or "").upper()
+        codigo = str(it.get("code") or "").strip().upper()
         tiene = int(float(it.get("quantity") or 0))
+        # Lo que otra nota ya acreditó de esta línea no se puede volver a
+        # acreditar. Se consume línea por línea: una referencia puede venir
+        # en dos renglones de la factura.
+        usado = min(ya.get(codigo, 0), max(tiene, 0))
+        if usado:
+            ya[codigo] -= usado
+            tiene -= usado
         if codigo not in faltan or tiene <= 0:
             continue
         cantidad = min(faltan[codigo], tiene)
@@ -142,6 +160,14 @@ def construir_nota_credito_cambio(*, factura: dict, devueltas: Dict[str, int],
     if faltan:
         # No se acredita «lo que se pueda»: una nota crédito por menos de lo
         # devuelto dejaría un saldo a favor que Siigo no respalda.
+        previas = {str(k).strip().upper(): int(v)
+                   for k, v in (ya_acreditadas or {}).items()}
+        if any(previas.get(c, 0) > 0 for c in faltan):
+            raise FacturaInvalida(
+                "ya se acreditó en Siigo con otra nota crédito"
+                + (f" ({', '.join(notas_previas)})" if notas_previas else "")
+                + ": " + ", ".join(f"{pedidas[c]}× {c}" for c in sorted(faltan))
+                + ". No se acredita dos veces la misma prenda.")
         raise FacturaInvalida(
             "la factura no trae lo que se devolvió: "
             + ", ".join(f"{n}× {c}" for c, n in sorted(faltan.items())))

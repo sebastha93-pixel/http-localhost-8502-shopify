@@ -59,6 +59,7 @@ class SiigoFalso:
         self.al_crear_cliente = "ok"   # ok | rechazo | ya_existia
         self.nc_enviadas = []
         self.nc_en_siigo = []
+        self.nc_previas = []        # notas que ya estaban en Siigo (a mano)
         self.al_crear_nc = "ok"     # ok | rechazo | sin_respuesta | crea_y_muere
         self.dian_nc = "accepted"
 
@@ -76,6 +77,8 @@ class SiigoFalso:
         nc = {"id": f"nc-{len(self.nc_en_siigo) + 1}",
               "name": f"NC-1-{7505 + len(self.nc_en_siigo)}", "prefix": None,
               "observations": cuerpo["observations"],
+              "invoice": {"id": cuerpo.get("invoice")},
+              "items": cuerpo.get("items", []),
               "stamp": {"status": "Draft"}}
         self.nc_en_siigo.append(nc)
         if self.al_crear_nc == "crea_y_muere":
@@ -93,6 +96,15 @@ class SiigoFalso:
     async def buscar_nc_por_marca(self, *, desde, marca):
         return next((n for n in self.nc_en_siigo
                      if marca in n["observations"]), None)
+
+    async def notas_de_factura(self, factura_id, *, desde):
+        # Las que ya existen allá sobre esa factura: las que cada prueba
+        # siembre en `nc_previas` y las que el propio emisor haya creado.
+        return [n for n in self.nc_previas + self.nc_en_siigo
+                if (n.get("invoice") or {}).get("id") == factura_id]
+
+    async def facturas_de_pedido(self, pedido, fecha):
+        return []
 
     async def leer_factura(self, siigo_id):
         self.lecturas += 1
@@ -112,6 +124,7 @@ class SiigoFalso:
                          "branch_office": 0},
             "seller": c["seller"], "cost_center": c.get("cost_center"),
             "total": sum(p["value"] for p in c["payments"]),
+            "date": c.get("date"),        # como la cuenta: siempre la trae
         })
         f["stamp"] = {
             "accepted": {"status": "Accepted", "cufe": "c" * 96},
@@ -821,6 +834,26 @@ def _docs(motor):
 def _cola(motor):
     return [tuple(f) for f in _leer(
         motor, "SELECT tipo, estado FROM retail.outbox ORDER BY id")]
+
+
+def test_anular_una_factura_que_YA_tiene_nota_credito_NO_la_acredita_dos_veces(
+        entorno, monkeypatch):
+    """Anular es acreditar la factura entera. Si alguien ya le hizo una nota
+    crédito a mano en Siigo, la anulación completa acreditaría dos veces lo ya
+    devuelto (auditoría nov-2026). Se para y queda a la vista."""
+    monkeypatch.setenv("RETAIL_FISCAL_MODO", "produccion")
+    siigo = SiigoFalso()
+    _drenar(siigo)
+    siigo.nc_previas = [{"id": "nc-a-mano", "name": "NC-1-7766", "observations": "",
+                         "invoice": {"id": "siigo-1"},
+                         "items": [{"code": "x", "quantity": 1.0}]}]
+    _anular()
+    _drenar(siigo, dentro_de=timedelta(minutes=5))
+    assert siigo.nc_enviadas == []
+    [(estado, error)] = [tuple(f) for f in _leer(
+        entorno, "SELECT estado, ultimo_error FROM retail.outbox "
+                 "WHERE tipo = 'emitir_nota_credito'")]
+    assert estado == "fallido" and "NC-1-7766" in error
 
 
 def test_anular_una_venta_facturada_emite_su_nota_credito(entorno, monkeypatch):

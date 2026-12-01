@@ -149,6 +149,18 @@ class SiigoIO:
             return siigo_get(f"/invoices/{siigo_id}")
         return await asyncio.to_thread(ir)
 
+    async def notas_de_factura(self, factura_id: str, *, desde: str) -> list:
+        """Las notas crédito que Siigo ya tiene sobre esa factura."""
+        from backend.modules.retail.infrastructure.siigo.acreditado_en_siigo import (
+            notas_de_factura,
+        )
+        return await asyncio.to_thread(notas_de_factura, factura_id, desde=desde)
+
+    async def facturas_de_pedido(self, pedido: str, fecha: str) -> list:
+        """Las facturas de la tienda en línea que nombran ese pedido («Orden Nº»)."""
+        from backend.modules.retail.infrastructure import pedidos_web
+        return await asyncio.to_thread(pedidos_web.facturas_de, pedido, fecha)
+
     async def _post_una_vez(self, ruta: str, cuerpo: dict) -> dict:
         """UN intento. `siigo_post` reintenta solo ante un 502, y si el
         documento sí se creó, ese reintento crea el segundo."""
