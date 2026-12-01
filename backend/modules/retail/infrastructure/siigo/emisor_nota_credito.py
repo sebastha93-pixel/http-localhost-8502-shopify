@@ -196,13 +196,25 @@ async def _emitir(t, payload: dict, io: SiigoIO) -> Optional[str]:
         # acreditaría dos veces lo ya devuelto. No se arma una parcial a
         # ciegas: se para y queda a la vista (auditoría nov-2026, ARRT-576).
         factura_id = str(original.get("id") or factura["documento_externo_id"])
-        previas = await io.notas_de_factura(
-            factura_id, desde=str(original.get("date") or fecha)[:10])
-        if previas:
+        desde_factura = str(original.get("date") or "")[:10]
+        if len(desde_factura) != 10:
+            raise RechazoDefinitivo(
+                f"la factura {factura['numero']} no trae fecha en Siigo: no se "
+                "pueden revisar sus notas crédito")
+        previas = await io.notas_de_factura(factura_id, desde=desde_factura)
+        # LA PROPIA, SI YA ESTÁ (un envío sin respuesta que la búsqueda por
+        # marca no alcanzó a ver): es ESTA anulación, se adopta.
+        creada = next((n for n in previas
+                       if marca in str(n.get("observations") or "")), None)
+        if creada:
+            log.warning("[retail-fiscal] la nota crédito de %s ya estaba en "
+                        "Siigo: se adopta, no se reenvía", v["numero"])
+        elif previas:
             raise RechazoDefinitivo(
                 f"la factura {factura['numero']} ya tiene nota crédito en Siigo "
                 f"({', '.join(nombres(previas, factura_id=factura_id))}): "
                 "anularla entera la acreditaría dos veces; hay que hacerlo a mano")
+    if creada is None:
         try:
             cuerpo = construir_nota_credito(
                 factura=original, documento_id=int(v["siigo_nc_documento_id"]),

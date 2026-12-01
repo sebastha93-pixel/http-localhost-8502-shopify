@@ -59,7 +59,7 @@ def acreditado_por_codigo(notas: Iterable[dict], *, factura_id: str,
         if solo_ajenas and es_del_pos(n):
             continue
         for it in n.get("items") or []:
-            codigo = str(it.get("code") or "").upper()
+            codigo = str(it.get("code") or "").strip().upper()
             cantidad = int(round(float(it.get("quantity") or 0)))
             if codigo and cantidad > 0:
                 total[codigo] = total.get(codigo, 0) + cantidad
@@ -75,18 +75,25 @@ def nombres(notas: Iterable[dict], *, factura_id: str,
 
 
 def notas_de_factura(factura_id: str, *, desde: str,
-                     paginas: int = PAGINAS_MAXIMAS) -> List[dict]:
+                     paginas: int = PAGINAS_MAXIMAS,
+                     hasta: Optional[float] = None) -> List[dict]:
     """Las notas crédito de Siigo que apuntan a `factura_id`, creadas desde
     `desde` (`AAAA-MM-DD`; la fecha de la factura: ninguna nota es anterior).
 
     En `/credit-notes` sólo filtra `created_start` (`date_start` se ignora:
     medido el 18-nov-2026). Si se acaban las páginas sin llegar al final,
     revienta: decir «no hay» sin haber mirado todo autorizaría un doble crédito.
+
+    `hasta`: límite en `time.monotonic()`. Pasado, revienta con TimeoutError en
+    vez de seguir paginando en segundo plano y gastando el cupo de ~1
+    petición por segundo que también usa la cola.
     """
     from backend.services.siigo import siigo_get
 
     halladas: List[dict] = []
     for pagina in range(1, paginas + 1):
+        if hasta is not None and time.monotonic() > hasta:
+            raise TimeoutError("Siigo tardó demasiado en listar las notas crédito")
         if pagina > 1:
             time.sleep(0.4)        # la cuenta aguanta ~1 petición por segundo
         r = siigo_get("/credit-notes", {"created_start": desde,

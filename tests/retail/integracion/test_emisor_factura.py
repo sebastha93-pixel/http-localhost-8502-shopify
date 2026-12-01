@@ -103,8 +103,8 @@ class SiigoFalso:
         return [n for n in self.nc_previas + self.nc_en_siigo
                 if (n.get("invoice") or {}).get("id") == factura_id]
 
-    async def factura_de_pedido(self, pedido, fecha):
-        return None
+    async def facturas_de_pedido(self, pedido, fecha):
+        return []
 
     async def leer_factura(self, siigo_id):
         self.lecturas += 1
@@ -124,6 +124,7 @@ class SiigoFalso:
                          "branch_office": 0},
             "seller": c["seller"], "cost_center": c.get("cost_center"),
             "total": sum(p["value"] for p in c["payments"]),
+            "date": c.get("date"),        # como la cuenta: siempre la trae
         })
         f["stamp"] = {
             "accepted": {"status": "Accepted", "cufe": "c" * 96},

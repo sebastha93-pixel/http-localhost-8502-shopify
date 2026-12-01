@@ -3309,16 +3309,26 @@ def _canal_sin_efectivo(venta) -> Optional[str]:
     return _facturas_tienda().canal_sin_efectivo(venta["prefijo"])
 
 
-async def _acreditado_fuera_del_pos(uow, venta_id: str):
-    """Lo que Siigo ya acreditó de esta venta con notas que el POS no hizo.
+#  Lo que la caja espera a Siigo antes de decir «intenta de nuevo».
+SEGUNDOS_REVISION_SIIGO = 20.0
 
-    `({SKU: unidades}, [números de nota])`. Si Siigo no contesta en 10 s, se
-    sigue SIN este dato —la clienta está en el mostrador y una caída de Siigo
-    no puede frenar todos los cambios—, pero el emisor de la nota crédito
-    vuelve a mirar antes de enviarla y ahí sí para.
+
+async def _acreditado_en_siigo(uow, venta_id: str):
+    """Lo que Siigo ya acreditó de esta venta, con TODAS sus notas crédito.
+
+    `({SKU: unidades}, [números de las notas que NO hizo el POS])`. Se cuentan
+    todas —también las de Postventa, que no llevan la marca «POS» aunque nacen
+    de una devolución del POS—, y el comando bloquea el MAYOR entre esto y lo
+    que el POS ya devolvió: así nada se cuenta dos veces.
+
+    SI SIIGO NO CONTESTA, LA DEVOLUCIÓN NO PASA. Es donde se entrega el saldo,
+    y un saldo entregado sin verificar es justo lo que salió mal en ARRT-576
+    («lo no verificado no autoriza»). La cajera ve «intenta de nuevo en un
+    minuto»; un cambio puede esperar un minuto, un doble crédito no se recupera.
     """
     import asyncio
     import logging
+    import time
     from sqlalchemy import text as _t
     from backend.modules.retail.infrastructure.siigo import acreditado_en_siigo as a
     log = logging.getLogger("retail.devoluciones")
@@ -3336,15 +3346,19 @@ async def _acreditado_fuera_del_pos(uow, venta_id: str):
     if not f:
         return {}, []
     factura_id = str(f["documento_externo_id"])
+    hasta = time.monotonic() + SEGUNDOS_REVISION_SIIGO - 2
     try:
         notas = await asyncio.wait_for(asyncio.to_thread(
-            a.notas_de_factura, factura_id, desde=str(f["fecha"])[:10]),
-            timeout=10.0)
+            a.notas_de_factura, factura_id, desde=str(f["fecha"])[:10],
+            hasta=hasta), timeout=SEGUNDOS_REVISION_SIIGO)
     except Exception as e:  # noqa: BLE001
         log.warning("[retail-devolucion] no se pudo revisar en Siigo las notas "
                     "crédito de la venta %s: %s", venta_id, str(e)[:120])
-        return {}, []
-    return (a.acreditado_por_codigo(notas, factura_id=factura_id, solo_ajenas=True),
+        raise HTTPException(503, {
+            "error": "siigo_no_respondio",
+            "mensaje": "No se pudo confirmar en Siigo que esta prenda no se haya "
+                       "devuelto ya. Intenta de nuevo en un minuto."})
+    return (a.acreditado_por_codigo(notas, factura_id=factura_id),
             a.nombres(notas, factura_id=factura_id, solo_ajenas=True))
 
 
@@ -3364,14 +3378,14 @@ async def registrar_devolucion(
         RegistrarDevolucion,
     )
 
-    fuera, notas_fuera = await _acreditado_fuera_del_pos(uow, entrada.venta_id)
+    en_siigo, notas_fuera = await _acreditado_en_siigo(uow, entrada.venta_id)
     try:
         r = await RegistrarDevolucion(uow).ejecutar(
             devolucion_id=entrada.devolucion_id, venta_id=entrada.venta_id,
             seleccion=entrada.seleccion, motivo=entrada.motivo,
             reembolso=entrada.reembolso, usuario_id=usuario.id,
             ahora=datetime.now(timezone.utc), caja_id=entrada.caja_id,
-            acreditado_fuera=fuera, notas_fuera=notas_fuera)
+            acreditado_en_siigo=en_siigo, notas_fuera=notas_fuera)
     except RequiereAutorizacion as e:
         raise HTTPException(403, {"error": "sin_permiso", "mensaje": str(e)})
     except ReglaDeNegocio as e:

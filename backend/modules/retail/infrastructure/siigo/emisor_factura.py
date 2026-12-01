@@ -156,10 +156,10 @@ class SiigoIO:
         )
         return await asyncio.to_thread(notas_de_factura, factura_id, desde=desde)
 
-    async def factura_de_pedido(self, pedido: str, fecha: str) -> Optional[dict]:
-        """La factura de la tienda en línea de ese pedido («Orden Nº»)."""
+    async def facturas_de_pedido(self, pedido: str, fecha: str) -> list:
+        """Las facturas de la tienda en línea que nombran ese pedido («Orden Nº»)."""
         from backend.modules.retail.infrastructure import pedidos_web
-        return await asyncio.to_thread(pedidos_web.factura_de, pedido, fecha)
+        return await asyncio.to_thread(pedidos_web.facturas_de, pedido, fecha)
 
     async def _post_una_vez(self, ruta: str, cuerpo: dict) -> dict:
         """UN intento. `siigo_post` reintenta solo ante un 502, y si el

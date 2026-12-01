@@ -112,16 +112,16 @@ def construir_nota_credito_cambio(*, factura: dict, devueltas: Dict[str, int],
         # con un `invalid_document` que no explica nada.
         raise FacturaInvalida(
             f"la DIAN todavía no valida la factura {factura.get('name', '')}")
-    faltan = {str(k).upper(): int(v) for k, v in devueltas.items() if int(v) > 0}
+    faltan = {str(k).strip().upper(): int(v) for k, v in devueltas.items() if int(v) > 0}
     if not faltan:
         raise FacturaInvalida("la devolución no trae prendas")
 
     pedidas = dict(faltan)
-    ya = {str(k).upper(): int(v) for k, v in (ya_acreditadas or {}).items()
+    ya = {str(k).strip().upper(): int(v) for k, v in (ya_acreditadas or {}).items()
           if int(v) > 0}
     lineas, total = [], Decimal("0")
     for it in factura.get("items") or []:
-        codigo = str(it.get("code") or "").upper()
+        codigo = str(it.get("code") or "").strip().upper()
         tiene = int(float(it.get("quantity") or 0))
         # Lo que otra nota ya acreditó de esta línea no se puede volver a
         # acreditar. Se consume línea por línea: una referencia puede venir
@@ -160,7 +160,7 @@ def construir_nota_credito_cambio(*, factura: dict, devueltas: Dict[str, int],
     if faltan:
         # No se acredita «lo que se pueda»: una nota crédito por menos de lo
         # devuelto dejaría un saldo a favor que Siigo no respalda.
-        previas = {str(k).upper(): int(v)
+        previas = {str(k).strip().upper(): int(v)
                    for k, v in (ya_acreditadas or {}).items()}
         if any(previas.get(c, 0) > 0 for c in faltan):
             raise FacturaInvalida(

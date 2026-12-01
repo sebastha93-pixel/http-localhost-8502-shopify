@@ -173,7 +173,17 @@ async def _emitir(t, payload: dict, io: SiigoIO) -> Optional[str]:
         # mirado es exactamente lo que dejó la ARRT-576 acreditada dos veces.
         factura_id = str(original.get("id") or factura["documento_externo_id"])
         previas = await io.notas_de_factura(
-            factura_id, desde=str(original.get("date") or fecha)[:10])
+            factura_id, desde=_fecha_de(original, factura["numero"]))
+        # LA PROPIA, SI YA ESTÁ. La búsqueda por marca mira 20 páginas y la de
+        # notas de la factura hasta 40: un envío sin respuesta puede aparecer
+        # aquí sin haber aparecido allá. Es ESTA nota, no «otra»: se adopta.
+        creada = next((n for n in previas
+                       if marca in str(n.get("observations") or "")), None)
+        if creada:
+            log.warning("[retail-fiscal] la nota crédito del cambio de %s ya "
+                        "estaba en Siigo: se adopta, no se reenvía",
+                        d["numero_venta"])
+    if creada is None:
         try:
             cuerpo = construir_nota_credito_cambio(
                 factura=original, devueltas=devueltas,
@@ -230,6 +240,17 @@ async def _emitir(t, payload: dict, io: SiigoIO) -> Optional[str]:
                                ya_leida=creada)
 
 
+def _fecha_de(factura: dict, numero: str) -> str:
+    """Desde cuándo buscar sus notas: la fecha de la factura. Sin ella no se
+    busca «desde hoy» —vería sólo las de hoy y diría que no hay ninguna—: se
+    para."""
+    f = str(factura.get("date") or "")[:10]
+    if len(f) != 10:
+        raise RechazoDefinitivo(f"la factura {numero} no trae fecha en Siigo: no "
+                                "se pueden revisar sus notas crédito")
+    return f
+
+
 def _no_existe(e: Exception) -> bool:
     """`siigo_get` revienta con «HTTP 404 … not_found» cuando el id ya no está."""
     s = str(e)
@@ -246,9 +267,11 @@ async def _factura_vigente(t, d, factura, io: SiigoIO) -> dict:
     «HTTP 404» y las dos notas crédito sin salir.
 
     Si el id ya no existe, se busca la que la reemplazó por su «Orden Nº» —el
-    número del pedido, que la re-emitida conserva— y SÓLO se adopta si vale lo
-    mismo. Si no aparece, o vale distinto, se para: no se adivina contra qué
-    factura acreditar.
+    número del pedido, que la re-emitida conserva— y SÓLO se adopta si es
+    inequívoca: UNA sola candidata, validada por la DIAN, a nombre de la misma
+    clienta, por el mismo valor y con las mismas prendas, y que ninguna otra
+    venta del POS tenga ya. Si no, se para: no se adivina contra qué factura
+    acreditar.
     """
     try:
         return await io.leer_factura(factura["documento_externo_id"])
@@ -256,31 +279,56 @@ async def _factura_vigente(t, d, factura, io: SiigoIO) -> dict:
         if not _no_existe(e):
             raise
     fila = (await t.sesion.execute(text("""
-        SELECT id, respuesta_cruda->>'observations' AS obs,
-               respuesta_cruda->>'date' AS fecha,
-               respuesta_cruda->>'total' AS total
+        SELECT id, respuesta_cruda AS cruda
           FROM retail.documentos_fiscales
          WHERE venta_id = :v AND tipo = 'factura_electronica'
          ORDER BY creado_en DESC LIMIT 1
     """), {"v": d["venta_id"]})).mappings().first()
-    pedido = re.search(r"Orden\s*N\S*\s*:?\s*(\d+)", (fila or {}).get("obs") or "")
-    if not pedido or not (fila or {}).get("fecha"):
+    vieja = (fila or {}).get("cruda") or {}
+    if isinstance(vieja, str):
+        vieja = json.loads(vieja)
+    pedido = re.search(r"Orden\s*N\S*\s*:?\s*(\d+)", vieja.get("observations") or "")
+    if not pedido or not vieja.get("date") or vieja.get("total") is None:
         raise RechazoDefinitivo(
             f"la factura {factura['numero']} ya no existe en Siigo (la borraron) "
-            "y no trae número de pedido para encontrar la que la reemplazó: hay "
-            "que buscarla a mano")
-    nueva = await io.factura_de_pedido(pedido.group(1), fila["fecha"][:10])
-    if not nueva or str(nueva.get("id")) == factura["documento_externo_id"]:
-        raise RechazoDefinitivo(
-            f"la factura {factura['numero']} ya no existe en Siigo (la borraron) "
-            f"y no aparece otra del pedido #{pedido.group(1)}")
-    if fila["total"] is not None and \
-            abs(float(nueva.get("total") or 0) - float(fila["total"])) > 1:
-        raise RechazoDefinitivo(
+            "y el POS no guardó su pedido, fecha o valor para encontrar la que la "
+            "reemplazó: hay que buscarla a mano")
+    n_pedido = pedido.group(1)
+
+    def no_se_adopta(por: str):
+        return RechazoDefinitivo(
             f"la factura {factura['numero']} se borró en Siigo y la del pedido "
-            f"#{pedido.group(1)} vale distinto (${float(nueva.get('total') or 0):,.0f} "
-            f"contra ${float(fila['total']):,.0f}): hay que revisarla a mano")
-    leida = await io.leer_factura(str(nueva["id"]))
+            f"#{n_pedido} {por}: hay que revisarla a mano")
+
+    candidatas = [f for f in await io.facturas_de_pedido(n_pedido, vieja["date"][:10])
+                  if str(f.get("id")) != factura["documento_externo_id"]
+                  and not f.get("annulled")]
+    if not candidatas:
+        raise no_se_adopta("no aparece")
+    if len(candidatas) > 1:
+        raise no_se_adopta(f"aparece {len(candidatas)} veces")
+    leida = await io.leer_factura(str(candidatas[0]["id"]))
+    if abs(float(leida.get("total") or 0) - float(vieja["total"])) > 1:
+        raise no_se_adopta(f"vale distinto (${float(leida.get('total') or 0):,.0f} "
+                           f"contra ${float(vieja['total']):,.0f})")
+    cliente = lambda f: str((f.get("customer") or {}).get("identification") or "")  # noqa: E731
+    if cliente(leida) != cliente(vieja):
+        raise no_se_adopta("está a nombre de otra persona")
+    prendas = lambda f: sorted((str(i.get("code") or "").strip().upper(),  # noqa: E731
+                                round(float(i.get("quantity") or 0)))
+                               for i in f.get("items") or [])
+    if prendas(leida) != prendas(vieja):
+        raise no_se_adopta("no trae las mismas prendas")
+    if str((leida.get("stamp") or {}).get("status") or "").lower() != "accepted":
+        raise no_se_adopta("todavía no la valida la DIAN")
+    otra = (await t.sesion.execute(text("""
+        SELECT v.numero FROM retail.documentos_fiscales d
+          JOIN retail.ventas v ON v.id = d.venta_id
+         WHERE d.documento_externo_id = :ext AND d.venta_id <> :v
+         LIMIT 1
+    """), {"ext": str(leida["id"]), "v": d["venta_id"]})).scalar()
+    if otra:
+        raise no_se_adopta(f"ya está en el POS como la venta {otra}")
     numero = emisor_factura._numero_de(leida)
     await t.sesion.execute(text("""
         UPDATE retail.documentos_fiscales

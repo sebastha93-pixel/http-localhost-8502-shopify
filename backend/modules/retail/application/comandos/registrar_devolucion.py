@@ -65,24 +65,34 @@ class ResultadoDevolucion:
 
 def _sin_acreditar_fuera(vendidas: List[LineaVendida], ya: Mapping[str, int],
                         seleccion: Mapping[str, int],
-                        fuera: Mapping[str, int], notas: Sequence[str]) -> None:
+                        en_siigo: Mapping[str, int], notas: Sequence[str]) -> None:
     """Para la devolución si lo pedido ya se acreditó en Siigo por fuera del POS.
 
-    Va ANTES del agregado y con su propio mensaje: «de esa referencia ya se
-    devolvió todo» confundiría a la cajera, que en el POS no ve ninguna
-    devolución. Lo que tiene que saber es que hubo una nota crédito en Siigo.
+    Por referencia, lo que ya no se puede devolver es el MAYOR entre lo que el
+    POS devolvió (`ya`) y lo que las notas de Siigo acreditaron (`en_siigo`).
+    No la suma: una devolución del POS en efectivo sale con nota de Postventa,
+    sin la marca «POS», y sumar la contaría dos veces.
+
+    Sólo habla cuando es Siigo el que explica el bloqueo (`en_siigo > ya`). Si
+    no, decide el agregado con su mensaje de siempre. Va ANTES y con su propio
+    mensaje: «de esa referencia ya se devolvió todo» confundiría a la cajera,
+    que en el POS no ve ninguna devolución.
     """
-    fuera_up = {str(k).upper(): int(v) for k, v in fuera.items() if int(v) > 0}
-    if not fuera_up:
+    norm = lambda m: {str(k).strip().upper(): int(v) for k, v in m.items()}  # noqa: E731
+    siigo, ya_up = norm(en_siigo), norm(ya)
+    if not any(v > 0 for v in siigo.values()):
         return
     vendido: Dict[str, int] = {}
     for l in vendidas:
-        vendido[l.sku.upper()] = vendido.get(l.sku.upper(), 0) + l.cantidad
-    ya_up = {str(k).upper(): int(v) for k, v in ya.items()}
-    choca = [sku for sku, n in seleccion.items() if int(n) > 0
-             and fuera_up.get(sku.upper(), 0)
-             and int(n) > vendido.get(sku.upper(), 0) - ya_up.get(sku.upper(), 0)
-             - fuera_up.get(sku.upper(), 0)]
+        k = l.sku.strip().upper()
+        vendido[k] = vendido.get(k, 0) + l.cantidad
+    choca = []
+    for sku, n in seleccion.items():
+        k = str(sku).strip().upper()
+        if int(n) <= 0 or siigo.get(k, 0) <= ya_up.get(k, 0):
+            continue
+        if int(n) > vendido.get(k, 0) - max(ya_up.get(k, 0), siigo.get(k, 0)):
+            choca.append(sku)
     if choca:
         raise ReglaDeNegocio(
             f"{', '.join(sorted(choca))}: esta prenda ya se devolvió en Siigo con "
@@ -100,15 +110,15 @@ class RegistrarDevolucion:
                        reembolso: str, usuario_id: str,
                        ahora: datetime,
                        caja_id: Optional[str] = None,
-                       acreditado_fuera: Optional[Mapping[str, int]] = None,
+                       acreditado_en_siigo: Optional[Mapping[str, int]] = None,
                        notas_fuera: Sequence[str] = ()) -> ResultadoDevolucion:
         """`caja_id` es la caja DONDE se devuelve; sin ella, la de la venta.
 
-        `acreditado_fuera`: `{SKU: unidades}` que Siigo ya acreditó de esta
-        venta con notas crédito que el POS NO hizo (a mano, Postventa). Las
-        del POS ya están en `retail.devoluciones`; éstas no. Sin mirarlas, el
-        POS le dio a una clienta saldo por una prenda que ya había devuelto en
-        Siigo (ARRT-576, 26-nov-2026).
+        `acreditado_en_siigo`: `{SKU: unidades}` que TODAS las notas crédito de
+        Siigo ya acreditaron de esta venta. Se bloquea el mayor entre eso y lo
+        que el POS ya devolvió. Sin mirarlo, el POS le dio a una clienta saldo
+        por una prenda que ya había devuelto en Siigo (ARRT-576, 26-nov-2026).
+        `notas_fuera`: los números de las que no hizo el POS, para el mensaje.
 
         Con dos tiendas no son la misma: la clienta compra en Florida y
         devuelve en Arrayanes. La plata sale del cajón que la cajera tiene
@@ -161,7 +171,7 @@ class RegistrarDevolucion:
             vendidas, variantes = await self._lineas_vendidas(t, venta_id)
             ya = await self._ya_devuelto(t, venta_id)
             _sin_acreditar_fuera(vendidas, ya, seleccion,
-                                 acreditado_fuera or {}, notas_fuera)
+                                 acreditado_en_siigo or {}, notas_fuera)
 
             # EL TURNO ABIERTO DE **ESTA CAJA**, no de cualquiera. Una
             # devolución en efectivo sale del cajón que la cajera tiene
