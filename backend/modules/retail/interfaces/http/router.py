@@ -1982,6 +1982,11 @@ class PanelSalida(BaseModel):
     anuladas: int
     monto_anulado_centavos: int
     descuentos_centavos: int
+    #  Lo devuelto en el periodo y la venta neta (ventas − devoluciones): la
+    #  cifra que cuadra con Siigo.
+    devoluciones: int = 0
+    monto_devuelto_centavos: int = 0
+    venta_neta_centavos: int = 0
     horas: List[BarraHoraSalida]
     mas_vendidos: List[MasVendidoSalida]
     #  El periodo consultado y sus filtros.
@@ -2050,6 +2055,9 @@ async def panel_del_dia(
         unidades=p.unidades, anuladas=p.anuladas,
         monto_anulado_centavos=p.monto_anulado_centavos,
         descuentos_centavos=p.descuentos_centavos,
+        devoluciones=p.devoluciones,
+        monto_devuelto_centavos=p.monto_devuelto_centavos,
+        venta_neta_centavos=p.venta_neta_centavos,
         horas=[BarraHoraSalida(hora=h.hora, etiqueta=h.etiqueta,
                                ventas_centavos=h.ventas_centavos,
                                transacciones=h.transacciones) for h in p.horas],

@@ -244,7 +244,7 @@ function PantallaPanel({ TIENDA: tiendaDelEquipo }: { TIENDA: string }) {
                 >
                   <span className="kicker block text-[var(--pos-700)]">{t.nombre}</span>
                   <span className="tabular block text-[17px] font-semibold tabular-nums">
-                    {d ? formatear(d.ventas_centavos) : "—"}
+                    {d ? formatear(d.venta_neta_centavos) : "—"}
                   </span>
                   <span className="tabular block text-[12px] text-[var(--pos-600)]">
                     {d ? `${d.transacciones} venta${d.transacciones === 1 ? "" : "s"} · ${d.unidades} und` : " "}
@@ -255,9 +255,9 @@ function PantallaPanel({ TIENDA: tiendaDelEquipo }: { TIENDA: string }) {
             {/* La suma, aparte y sin borde de botón: no es una tienda que se
                 pueda abrir, es el total del día. */}
             <div className="ml-auto px-2 py-2.5 text-right">
-              <span className="kicker block text-[var(--pos-700)]">Las tiendas hoy</span>
+              <span className="kicker block text-[var(--pos-700)]">Las tiendas hoy · neto</span>
               <span className="tabular block text-[17px] font-semibold tabular-nums">
-                {formatear(Object.values(porTienda).reduce((s, d) => s + d.ventas_centavos, 0))}
+                {formatear(Object.values(porTienda).reduce((s, d) => s + d.venta_neta_centavos, 0))}
               </span>
               <span className="tabular block text-[12px] text-[var(--pos-600)]">
                 {Object.values(porTienda).reduce((s, d) => s + d.transacciones, 0)} ventas
@@ -295,14 +295,29 @@ function PantallaPanel({ TIENDA: tiendaDelEquipo }: { TIENDA: string }) {
 
         {datos && (
           <>
-            <div className="grid shrink-0 grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="grid shrink-0 grid-cols-2 gap-3 lg:grid-cols-5">
+              {/* LA VENTA NETA es la cifra principal: ventas menos lo devuelto.
+                  Es la que cuadra con Siigo (facturas − notas crédito). Antes
+                  se mostraba sólo la bruta y en un mes de cambios quedaba
+                  millones por encima (auditoría nov-2026). */}
               <Tarjeta
-                titulo={conFiltros ? "Ventas del periodo" : "Ventas hoy"}
-                valor={formatear(datos.ventas_centavos)}
+                titulo={conFiltros ? "Venta neta del periodo" : "Venta neta hoy"}
+                valor={formatear(datos.venta_neta_centavos)}
                 pie={
-                  datos.descuentos_centavos
-                    ? `${formatear(datos.descuentos_centavos)} en descuentos`
-                    : "sin descuentos"
+                  datos.monto_devuelto_centavos
+                    ? `${formatear(datos.ventas_centavos)} vendido − ${formatear(datos.monto_devuelto_centavos)} devuelto`
+                    : datos.descuentos_centavos
+                      ? `${formatear(datos.descuentos_centavos)} en descuentos`
+                      : "sin devoluciones"
+                }
+              />
+              <Tarjeta
+                titulo="Devoluciones"
+                valor={formatear(datos.monto_devuelto_centavos)}
+                pie={
+                  datos.devoluciones
+                    ? `${datos.devoluciones} cambio${datos.devoluciones === 1 ? "" : "s"} o devolucion${datos.devoluciones === 1 ? "" : "es"}`
+                    : "ninguna"
                 }
               />
               <Tarjeta
@@ -323,9 +338,7 @@ function PantallaPanel({ TIENDA: tiendaDelEquipo }: { TIENDA: string }) {
                     : "—"
                 }
               />
-              {/* El handoff pone «Devoluciones». No existen en esta fase por
-                  decisión de alcance; poner la tarjeta en cero haría creer que
-                  el módulo está y que hoy no hubo ninguna. */}
+              {/* Las anuladas, aparte: nunca entraron a las ventas. */}
               <Tarjeta
                 titulo="Anuladas"
                 valor={String(datos.anuladas)}

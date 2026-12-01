@@ -16,9 +16,11 @@ que ya existe en el esquema.
 cerró tarde desaparecería del gráfico sin dejar rastro. La ventana es la unión
 del horario habitual y las horas en las que realmente hubo movimiento.
 
-**«Devoluciones» son ANULACIONES.** Devoluciones quedan fuera de esta fase por
-alcance. Poner la tarjeta en cero haría creer que el módulo existe y que hoy no
-hubo ninguna, que es una afirmación distinta de «no se puede hacer».
+**Ventas, devoluciones y venta NETA, por separado.** Hasta dic-2026 el panel
+sólo sumaba ventas: en un cambio la prenda nueva contaba y la devuelta no se
+restaba, y el número quedaba millones por encima de Siigo. Ahora la tarjeta
+principal es la venta neta (ventas − devoluciones) y la bruta queda a la vista.
+Las anulaciones siguen aparte: una venta anulada nunca entra a las ventas.
 """
 from __future__ import annotations
 
@@ -97,8 +99,17 @@ class Panel:
     anuladas: int = 0
     monto_anulado_centavos: int = 0
     descuentos_centavos: int = 0
+    devoluciones: int = 0
+    monto_devuelto_centavos: int = 0
     horas: List[BarraHora] = field(default_factory=list)
     mas_vendidos: List[MasVendido] = field(default_factory=list)
+
+    @property
+    def venta_neta_centavos(self) -> int:
+        """Lo vendido menos lo devuelto en el periodo: la cifra que cuadra con
+        Siigo (facturas − notas crédito). Puede ser negativa un día de muchos
+        cambios y pocas ventas, y así se muestra: es verdad."""
+        return self.ventas_centavos - self.monto_devuelto_centavos
 
     @property
     def ticket_promedio_centavos(self) -> int:
@@ -219,6 +230,30 @@ class PanelVentas:
                  GROUP BY 1 ORDER BY 1
             """), params)).mappings().all()
 
+        # LAS DEVOLUCIONES DEL PERIODO, para la venta neta. Tres reglas, las
+        # mismas con las que Siigo arma su cifra (auditoría nov-2026):
+        #   · Cuentan por el DÍA DE LA DEVOLUCIÓN, como la nota crédito.
+        #   · Restan de la tienda que HIZO LA VENTA (la nota va contra su
+        #     factura), aunque la prenda se haya devuelto en la otra tienda.
+        #   · Las de facturas de la página traídas para un cambio (`siigo_pos`)
+        #     NO restan: su nota va contra la factura de la página.
+        filtro_fit_dev = ("AND EXISTS (SELECT 1 FROM retail.variantes x "
+                          "WHERE x.id = dl.variante_id AND x.categoria = :cat)"
+                          if cat else "")
+        dev = (await self._s.execute(text(f"""
+            SELECT count(DISTINCT d.id)                           AS n,
+                   coalesce(sum(dl.cantidad * dl.precio_unitario_con_iva), 0)
+                                                                  AS monto
+              FROM retail.devoluciones d
+              JOIN retail.devolucion_lineas dl ON dl.devolucion_id = d.id
+              JOIN retail.ventas v ON v.id = d.venta_id
+             WHERE v.tienda_id = :t AND v.origen <> 'siigo_pos'
+               AND (d.creada_en AT TIME ZONE :tz)::date BETWEEN :d1 AND :d2
+               AND extract(hour FROM (d.creada_en AT TIME ZONE :tz))
+                   BETWEEN :h1 AND :h2
+               {filtro_fit_dev}
+        """), params)).mappings().one()
+
         filtro_fit = "AND x.categoria = :cat" if cat else ""
         unidades = (await self._s.execute(text(f"""
             SELECT coalesce(sum(l.cantidad), 0)
@@ -275,6 +310,8 @@ class PanelVentas:
             anuladas=int(cab["anuladas"]),
             monto_anulado_centavos=int(cab["anulado"]),
             descuentos_centavos=int(cab["descuentos"]),
+            devoluciones=int(dev["n"]),
+            monto_devuelto_centavos=int(dev["monto"]),
         )
 
         movidas = {int(f["hora"]): f for f in por_hora}
