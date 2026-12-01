@@ -107,6 +107,14 @@ async def tienda(monkeypatch):
     monkeypatch.setattr(facturas_tienda, "leer", lambda sid: {
         FACTURA["id"]: FACTURA, EN_LINEA["id"]: EN_LINEA,
         MAYORISTA["id"]: MAYORISTA}[sid])
+    # Las notas crédito que la CAJA ve en Siigo antes de devolver. Cada prueba
+    # puede sembrar las que alguien hizo a mano.
+    from backend.modules.retail.infrastructure.siigo import acreditado_en_siigo
+    notas_siigo: list = []
+    monkeypatch.setattr(acreditado_en_siigo, "notas_de_factura",
+                        lambda fid, desde, **kw: [
+                            n for n in notas_siigo
+                            if (n.get("invoice") or {}).get("id") == fid])
     monkeypatch.setattr(clientes_siigo, "buscar_por_documento", lambda d: {
         "siigo_customer_id": "c-1", "tipo_documento": "CC",
         "numero_documento": d, "dv": None, "nombre": "Laura",
@@ -131,7 +139,8 @@ async def tienda(monkeypatch):
             "sesion_id": SESION, "tienda_id": "arrayanes",
             "caja_id": "arrayanes_caja1"})
         assert r.status_code == 200, r.text
-        yield {"c": c, "motor": motor, "pedidas": pedidas, "turno": r.json()}
+        yield {"c": c, "motor": motor, "pedidas": pedidas, "turno": r.json(),
+               "notas_siigo": notas_siigo}
     motor.dispose()
     dependencias.reiniciar()
     revertir(URL)
@@ -714,6 +723,7 @@ class _SiigoDeMentira:
 
     def __init__(self, factura=FACTURA, dian="Accepted"):
         self.factura, self.dian = factura, dian
+        self.notas_previas, self.borradas, self.reemitidas = [], set(), {}
         self.enviadas, self.en_siigo = [], []
         self.al_crear = "ok"
         self.asientos, self.asientos_enviados, self.al_cruzar = [], [], "ok"
@@ -727,11 +737,28 @@ class _SiigoDeMentira:
                  "due_date": "2026-10-13"},
                 {"id": 8282, "name": "Caja general Arrayanes", "value": 14990.0}]}
 
+    #  `notas_previas`: las que YA estaban en Siigo sobre la factura (a mano).
+    #  `borradas`: ids que alguien borró allá. `reemitidas`: lo que contesta
+    #  «la factura del pedido N».
+
     async def leer_factura(self, siigo_id):
+        if siigo_id in self.borradas:
+            raise RuntimeError(f"siigo_get /invoices/{siigo_id} HTTP 404: "
+                               '{"Status":404,"Errors":[{"Code":"not_found"}]}')
         if siigo_id == "fac-nueva":
             return self.nueva
+        for f in self.reemitidas.values():
+            if f["id"] == siigo_id:
+                return f
         assert siigo_id == self.factura["id"]
         return self.factura
+
+    async def notas_de_factura(self, factura_id, *, desde):
+        return [n for n in list(self.notas_previas) + self.en_siigo
+                if (n.get("invoice") or {}).get("id") == factura_id]
+
+    async def factura_de_pedido(self, pedido, fecha):
+        return self.reemitidas.get(pedido)
 
     async def crear_nota_credito(self, cuerpo):
         from backend.modules.retail.infrastructure.siigo.emisor_factura import (
@@ -744,6 +771,7 @@ class _SiigoDeMentira:
             raise RuntimeError("timeout")
         nc = {"id": f"nc-{len(self.enviadas)}", "name": f"NC-1-{7600 + len(self.enviadas)}",
               "observations": cuerpo["observations"], "date": cuerpo["date"],
+              "invoice": {"id": cuerpo["invoice"]}, "items": cuerpo["items"],
               "customer": cuerpo["customer"],
               "payments": [{**p, "name": "ANTICIPO CLIENTES"}
                            for p in cuerpo["payments"]],
@@ -1433,3 +1461,154 @@ def test_la_compra_de_MAYORISTAS_se_cambia_en_la_caja_que_atiende(tienda):
     assert (s["monto_centavos"], s["origen"]) == (13_491_000, "CEFE-2502")
     assert _uno(tienda, "SELECT count(*) FROM retail.movimientos_caja "
                         "WHERE tipo LIKE 'devolucion%'") == 0
+
+
+# ── Una prenda, una nota crédito (auditoría POS × Siigo, 1-dic-2026) ────────
+#
+# ARRT-576 vendió UNA 15615-1T10. El 23-nov se acreditó a mano en Siigo
+# (NC-1-7766, como anticipo); el 26-nov el POS, que no la conocía, le dio a la
+# clienta otro saldo por la misma prenda (NC-1-7797) y ella lo gastó.
+
+MANUAL = {"id": "nc-manual", "name": "NC-1-7766", "observations": "",
+          "invoice": {"id": FACTURA["id"]},
+          "items": [{"code": "26602-1T6", "quantity": 1.0}]}
+
+
+def test_la_caja_NO_devuelve_lo_que_ya_se_acredito_a_mano_en_siigo(tienda):
+    tienda["notas_siigo"].append(MANUAL)
+    r = _devolver(tienda, {"26602-1T6": 1}, reembolso="credito_tienda")
+    assert r.status_code == 400, r.text
+    mensaje = r.json()["detail"]["mensaje"]
+    assert "NC-1-7766" in mensaje and "por fuera del POS" in mensaje
+    # Nada quedó: ni devolución ni saldo que la clienta pueda gastar.
+    assert _uno(tienda, "SELECT count(*) FROM retail.devoluciones") == 0
+    assert _uno(tienda, "SELECT count(*) FROM retail.saldos_a_favor") == 0
+    # Lo que esa nota NO acreditó sí se puede devolver.
+    r = _devolver(tienda, {"95613-1T12": 1}, reembolso="credito_tienda",
+                  devolucion="01JQ8X4T5NDW0F1R8S9V0W1X2Y")
+    assert r.status_code == 200, r.text
+
+
+def test_las_notas_DEL_POS_no_se_cuentan_dos_veces_en_la_caja(tienda):
+    """Las devoluciones del POS ya están en su base; su nota en Siigo no puede
+    sumarse otra vez, o la segunda de dos prendas iguales quedaría bloqueada."""
+    assert _devolver(tienda, {"95613-1T12": 1}).status_code == 200
+    tienda["notas_siigo"].append({
+        "id": "nc-pos", "name": "NC-1-7601", "invoice": {"id": FACTURA["id"]},
+        "observations": "POS CAMBIO TARR-11451 · 01JQ8X4T5NDV0F1R8S9V0W1X2Y",
+        "items": [{"code": "95613-1T12", "quantity": 1.0}]})
+    r = _devolver(tienda, {"95613-1T12": 1},
+                  devolucion="01JQ8X4T5NDW0F1R8S9V0W1X2Y")
+    assert r.status_code == 200, r.text
+
+
+def test_el_EMISOR_no_acredita_dos_veces_aunque_la_caja_no_lo_haya_visto(
+        tienda, monkeypatch):
+    """Siigo no contestó en la caja (la devolución pasó); el emisor vuelve a
+    mirar antes de enviar y ahí para."""
+    _con_credito(tienda, {"26602-1T6": 1})
+    siigo = _SiigoDeMentira()
+    siigo.notas_previas = [MANUAL]
+    _drenar_nc(siigo, monkeypatch)
+    assert siigo.enviadas == []
+    [(estado, error)] = _todas(tienda, "SELECT estado, ultimo_error FROM retail.outbox "
+                                       "WHERE tipo = 'emitir_nota_credito_cambio'")
+    assert estado == "fallido"
+    assert "NC-1-7766" in error and "dos veces" in error
+
+
+def test_el_emisor_acredita_LO_QUE_QUEDA_de_una_linea_con_dos(tienda, monkeypatch):
+    """La factura trae dos 95613-1T12; a mano se acreditó una. La otra sí."""
+    _con_credito(tienda, {"95613-1T12": 1})
+    siigo = _SiigoDeMentira()
+    siigo.notas_previas = [{**MANUAL, "items": [{"code": "95613-1T12",
+                                                 "quantity": 1.0}]}]
+    assert _drenar_nc(siigo, monkeypatch).procesados == 1
+    [nc] = siigo.enviadas
+    assert [(i["code"], i["quantity"]) for i in nc["items"]] == [("95613-1T12", 1)]
+
+
+def test_la_construccion_descuenta_lo_ya_acreditado():
+    from backend.modules.retail.infrastructure.siigo.factura_venta import (
+        FacturaInvalida,
+    )
+    from backend.modules.retail.infrastructure.siigo.nota_credito_cambio import (
+        construir_nota_credito_cambio as c,
+    )
+    args = dict(factura=FACTURA, documento_id=11817, fecha="2026-10-13",
+                marca="POS CAMBIO X · Y", bodega_id=37)
+    with pytest.raises(FacturaInvalida, match="NC-1-7766"):
+        c(devueltas={"26602-1T6": 1}, ya_acreditadas={"26602-1t6": 1},
+          notas_previas=["NC-1-7766"], **args)
+    with pytest.raises(FacturaInvalida, match="dos veces"):
+        c(devueltas={"95613-1T12": 2}, ya_acreditadas={"95613-1T12": 1}, **args)
+    una = c(devueltas={"95613-1T12": 1}, ya_acreditadas={"95613-1T12": 1}, **args)
+    assert una["items"][0]["quantity"] == 1
+    # Sin nada previo, igual que siempre.
+    assert c(devueltas={"26602-1T6": 1}, **args)["items"][0]["quantity"] == 1
+
+
+def test_lo_acreditado_se_cuenta_por_factura_y_sin_las_del_pos():
+    from backend.modules.retail.infrastructure.siigo.acreditado_en_siigo import (
+        acreditado_por_codigo as a, nombres,
+    )
+    notas = [MANUAL,
+             {"name": "NC-1-1", "invoice": {"id": "OTRA"},
+              "items": [{"code": "26602-1T6", "quantity": 1.0}]},
+             {"name": "NC-1-2", "invoice": FACTURA["id"], "observations": "POS CAMBIO …",
+              "items": [{"code": "95613-1t12", "quantity": 2.0}]}]
+    assert a(notas, factura_id=FACTURA["id"]) == {"26602-1T6": 1, "95613-1T12": 2}
+    assert a(notas, factura_id=FACTURA["id"], solo_ajenas=True) == {"26602-1T6": 1}
+    assert nombres(notas, factura_id=FACTURA["id"], solo_ajenas=True) == ["NC-1-7766"]
+
+
+# ── La factura de la página que se BORRÓ en Siigo (FE-70572, 30-nov-2026) ───
+
+def _con_pedido(monkeypatch):
+    from backend.modules.retail.infrastructure.siigo import facturas_tienda
+    con_pedido = {**FACTURA, "observations": "Orden Nº: 64429 - Medio de Pago: BANCOLOMBIA"}
+    monkeypatch.setattr(facturas_tienda, "leer", lambda sid: con_pedido)
+    return con_pedido
+
+
+def test_si_la_factura_se_BORRO_se_usa_la_reemitida_del_mismo_pedido(tienda, monkeypatch):
+    con_pedido = _con_pedido(monkeypatch)
+    _con_credito(tienda, {"26602-1T6": 1})
+    siigo = _SiigoDeMentira()
+    siigo.borradas = {FACTURA["id"]}
+    siigo.reemitidas = {"64429": {**con_pedido, "id": "reemitida-1",
+                                  "number": 11999, "name": "FV-6-11999"}}
+    assert _drenar_nc(siigo, monkeypatch).procesados == 1
+    [nc] = siigo.enviadas
+    assert nc["invoice"] == "reemitida-1"
+    # El POS queda apuntando a la que existe, para la próxima vez.
+    assert _todas(tienda, "SELECT numero, documento_externo_id FROM "
+                          "retail.documentos_fiscales WHERE tipo = 'factura_electronica'"
+                  ) == [("TARR-11999", "reemitida-1")]
+
+
+def test_si_la_reemitida_vale_DISTINTO_no_se_adivina(tienda, monkeypatch):
+    con_pedido = _con_pedido(monkeypatch)
+    _con_credito(tienda, {"26602-1T6": 1})
+    siigo = _SiigoDeMentira()
+    siigo.borradas = {FACTURA["id"]}
+    siigo.reemitidas = {"64429": {**con_pedido, "id": "reemitida-1", "total": 999.0}}
+    _drenar_nc(siigo, monkeypatch)
+    assert siigo.enviadas == []
+    [(estado, error)] = _todas(tienda, "SELECT estado, ultimo_error FROM retail.outbox "
+                                       "WHERE tipo = 'emitir_nota_credito_cambio'")
+    assert estado == "fallido" and "vale distinto" in error
+    assert _uno(tienda, "SELECT documento_externo_id FROM retail.documentos_fiscales "
+                        "WHERE tipo = 'factura_electronica'") == FACTURA["id"]
+
+
+def test_si_la_borrada_no_tiene_pedido_lo_DICE_en_vez_de_reintentar(tienda, monkeypatch):
+    _con_credito(tienda, {"26602-1T6": 1})
+    siigo = _SiigoDeMentira()
+    siigo.borradas = {FACTURA["id"]}
+    _drenar_nc(siigo, monkeypatch)
+    assert siigo.enviadas == []
+    [(estado, intentos, error)] = _todas(
+        tienda, "SELECT estado, intentos, ultimo_error FROM retail.outbox "
+                "WHERE tipo = 'emitir_nota_credito_cambio'")
+    assert estado == "fallido" and intentos == 1 and "la borraron" in error

@@ -3309,6 +3309,45 @@ def _canal_sin_efectivo(venta) -> Optional[str]:
     return _facturas_tienda().canal_sin_efectivo(venta["prefijo"])
 
 
+async def _acreditado_fuera_del_pos(uow, venta_id: str):
+    """Lo que Siigo ya acreditó de esta venta con notas que el POS no hizo.
+
+    `({SKU: unidades}, [números de nota])`. Si Siigo no contesta en 10 s, se
+    sigue SIN este dato —la clienta está en el mostrador y una caída de Siigo
+    no puede frenar todos los cambios—, pero el emisor de la nota crédito
+    vuelve a mirar antes de enviarla y ahí sí para.
+    """
+    import asyncio
+    import logging
+    from sqlalchemy import text as _t
+    from backend.modules.retail.infrastructure.siigo import acreditado_en_siigo as a
+    log = logging.getLogger("retail.devoluciones")
+
+    async with uow as t:
+        f = (await t.sesion.execute(_t("""
+            SELECT documento_externo_id,
+                   coalesce(respuesta_cruda->>'date',
+                            to_char(creado_en, 'YYYY-MM-DD')) AS fecha
+              FROM retail.documentos_fiscales
+             WHERE venta_id = :v AND tipo = 'factura_electronica'
+               AND estado = 'emitido' AND documento_externo_id IS NOT NULL
+             ORDER BY creado_en DESC LIMIT 1
+        """), {"v": venta_id})).mappings().first()
+    if not f:
+        return {}, []
+    factura_id = str(f["documento_externo_id"])
+    try:
+        notas = await asyncio.wait_for(asyncio.to_thread(
+            a.notas_de_factura, factura_id, desde=str(f["fecha"])[:10]),
+            timeout=10.0)
+    except Exception as e:  # noqa: BLE001
+        log.warning("[retail-devolucion] no se pudo revisar en Siigo las notas "
+                    "crédito de la venta %s: %s", venta_id, str(e)[:120])
+        return {}, []
+    return (a.acreditado_por_codigo(notas, factura_id=factura_id, solo_ajenas=True),
+            a.nombres(notas, factura_id=factura_id, solo_ajenas=True))
+
+
 @router.post("/devoluciones", response_model=DevolucionSalida)
 async def registrar_devolucion(
     entrada: DevolucionEntrada,
@@ -3325,12 +3364,14 @@ async def registrar_devolucion(
         RegistrarDevolucion,
     )
 
+    fuera, notas_fuera = await _acreditado_fuera_del_pos(uow, entrada.venta_id)
     try:
         r = await RegistrarDevolucion(uow).ejecutar(
             devolucion_id=entrada.devolucion_id, venta_id=entrada.venta_id,
             seleccion=entrada.seleccion, motivo=entrada.motivo,
             reembolso=entrada.reembolso, usuario_id=usuario.id,
-            ahora=datetime.now(timezone.utc), caja_id=entrada.caja_id)
+            ahora=datetime.now(timezone.utc), caja_id=entrada.caja_id,
+            acreditado_fuera=fuera, notas_fuera=notas_fuera)
     except RequiereAutorizacion as e:
         raise HTTPException(403, {"error": "sin_permiso", "mensaje": str(e)})
     except ReglaDeNegocio as e:

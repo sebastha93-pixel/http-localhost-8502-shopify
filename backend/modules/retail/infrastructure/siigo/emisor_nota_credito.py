@@ -40,6 +40,7 @@ from backend.modules.retail.infrastructure.siigo.emisor_factura import (
     _zona,
     modo,
 )
+from backend.modules.retail.infrastructure.siigo.acreditado_en_siigo import nombres
 from backend.modules.retail.infrastructure.siigo.factura_venta import FacturaInvalida
 from backend.modules.retail.infrastructure.siigo.nota_credito_venta import (
     construir_nota_credito,
@@ -190,6 +191,18 @@ async def _emitir(t, payload: dict, io: SiigoIO) -> Optional[str]:
         # La factura se lee de SIIGO, no de lo que el POS cree que mandó: la
         # nota crédito copia el documento que la DIAN validó.
         original = await io.leer_factura(factura["documento_externo_id"])
+        # ANULAR ES ACREDITAR LA FACTURA ENTERA. Si ya tiene alguna nota
+        # crédito —una devolución, una hecha a mano en Siigo— anularla completa
+        # acreditaría dos veces lo ya devuelto. No se arma una parcial a
+        # ciegas: se para y queda a la vista (auditoría nov-2026, ARRT-576).
+        factura_id = str(original.get("id") or factura["documento_externo_id"])
+        previas = await io.notas_de_factura(
+            factura_id, desde=str(original.get("date") or fecha)[:10])
+        if previas:
+            raise RechazoDefinitivo(
+                f"la factura {factura['numero']} ya tiene nota crédito en Siigo "
+                f"({', '.join(nombres(previas, factura_id=factura_id))}): "
+                "anularla entera la acreditaría dos veces; hay que hacerlo a mano")
         try:
             cuerpo = construir_nota_credito(
                 factura=original, documento_id=int(v["siigo_nc_documento_id"]),
