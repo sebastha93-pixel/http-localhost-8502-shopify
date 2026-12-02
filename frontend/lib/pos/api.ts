@@ -716,6 +716,11 @@ export interface Panel {
   anuladas: number;
   monto_anulado_centavos: number;
   descuentos_centavos: number;
+  /** Devoluciones del periodo (de ventas de ESTA tienda) y la venta neta =
+   *  ventas − devoluciones: la cifra que cuadra con Siigo. */
+  devoluciones: number;
+  monto_devuelto_centavos: number;
+  venta_neta_centavos: number;
   horas: BarraHora[];
   mas_vendidos: MasVendido[];
   /** El periodo que se consultó y sus filtros. */

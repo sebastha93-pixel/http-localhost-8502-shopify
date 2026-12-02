@@ -501,3 +501,103 @@ def test_una_factura_vieja_traida_para_un_cambio_NO_es_venta_del_panel(cliente):
             await x.execute(text("UPDATE retail.ventas SET origen = 'siigo_pos'"))
     corre(marcar())
     assert _panel_con(c)["transacciones"] == 0
+
+
+# ── Venta neta: ventas − devoluciones (auditoría nov-2026) ──────────────────
+#
+# El panel sumaba las ventas cerradas y NO restaba las devoluciones. En un
+# cambio, la prenda nueva contaba como venta y la devuelta nunca se descontaba:
+# en noviembre el panel quedó $3,1 M por encima de Siigo en Arrayanes y $3,6 M
+# en Florida, justo el valor de los cambios.
+
+async def _devolver(motor, n: int, *, venta: int, cuando: datetime,
+                    variante: str, cantidad: int, precio: int,
+                    tienda: str = "florida"):
+    total = precio * cantidad
+    dev = "01JQ8X4T5N8D%03dR8S9V0W1X2Y" % n
+    async with motor.begin() as c:
+        await c.execute(text("""
+            INSERT INTO retail.devoluciones
+                (id, venta_id, numero_venta, tienda_id, usuario_id, motivo,
+                 reembolso, total, unidades, creada_en)
+            VALUES (:d, :v, :num, :t, 'maria', 'talla', 'credito_tienda',
+                    :tot, :u, :ts)
+        """), {"d": dev, "v": _venta_id(venta), "num": f"FV-20-{1400 + venta}",
+               "t": tienda, "tot": total, "u": cantidad, "ts": cuando})
+        await c.execute(text("""
+            INSERT INTO retail.devolucion_lineas
+                (devolucion_id, sku, variante_id, cantidad, precio_unitario_con_iva)
+            VALUES (:d, 'X', :var, :cant, :p)
+        """), {"d": dev, "var": variante, "cant": cantidad, "p": precio})
+
+
+def test_la_venta_neta_RESTA_las_devoluciones_del_periodo(cliente):
+    c, motor = cliente
+    import asyncio
+    corre = asyncio.get_event_loop().run_until_complete
+    ahora = _ahora_bogota() - timedelta(minutes=5)
+    corre(_vender(motor, 1, cuando=ahora, variante=_var(1), cantidad=2,
+                  precio=10000000))                          # $200.000
+    corre(_vender(motor, 2, cuando=ahora, variante=_var(2), cantidad=1,
+                  precio=5000000))                           # $50.000
+    corre(_devolver(motor, 1, venta=1, cuando=ahora, variante=_var(1),
+                    cantidad=1, precio=10000000))            # devuelve $100.000
+    d = _panel(c)
+    assert d["ventas_centavos"] == 25000000                  # la bruta, igual
+    assert (d["devoluciones"], d["monto_devuelto_centavos"]) == (1, 10000000)
+    assert d["venta_neta_centavos"] == 15000000
+
+
+def test_se_resta_el_dia_de_la_DEVOLUCION_no_el_de_la_venta(cliente):
+    """Como la nota crédito en Siigo: lleva la fecha de cuando se hizo."""
+    c, motor = cliente
+    import asyncio
+    corre = asyncio.get_event_loop().run_until_complete
+    hoy = _ahora_bogota() - timedelta(minutes=5)
+    corre(_vender(motor, 1, cuando=hoy - timedelta(days=3), variante=_var(1),
+                  cantidad=1, precio=10000000))
+    corre(_devolver(motor, 1, venta=1, cuando=hoy, variante=_var(1),
+                    cantidad=1, precio=10000000))
+    d = _panel(c)
+    assert d["ventas_centavos"] == 0 and d["monto_devuelto_centavos"] == 10000000
+    assert d["venta_neta_centavos"] == -10000000
+
+
+def test_el_cambio_de_una_compra_de_la_PAGINA_no_resta_de_la_tienda(cliente):
+    """La factura vieja traída para un cambio no es venta de la tienda, y su
+    nota crédito va contra la factura de la página: no se resta aquí. La prenda
+    nueva sí es venta de la tienda."""
+    c, motor = cliente
+    import asyncio
+    corre = asyncio.get_event_loop().run_until_complete
+    ahora = _ahora_bogota() - timedelta(minutes=5)
+    corre(_vender(motor, 1, cuando=ahora, variante=_var(1), cantidad=1,
+                  precio=10000000))
+
+    async def marcar():
+        async with motor.begin() as x:
+            await x.execute(text("UPDATE retail.ventas SET origen = 'siigo_pos'"))
+    corre(marcar())
+    corre(_devolver(motor, 1, venta=1, cuando=ahora, variante=_var(1),
+                    cantidad=1, precio=10000000))
+    d = _panel(c)
+    assert d["devoluciones"] == 0 and d["venta_neta_centavos"] == 0
+
+
+def test_con_un_fit_elegido_solo_resta_las_prendas_de_ese_fit(cliente):
+    c, motor = cliente
+    import asyncio
+    corre = asyncio.get_event_loop().run_until_complete
+    _con_fits(motor)
+    ahora = _ahora_bogota() - timedelta(minutes=5)
+    corre(_vender(motor, 1, cuando=ahora, variante=_var(1), cantidad=2,
+                  precio=10000000))                           # SKINNY
+    corre(_vender(motor, 2, cuando=ahora, variante=_var(2), cantidad=1,
+                  precio=20000000))                           # WIDE LEG
+    corre(_devolver(motor, 1, venta=1, cuando=ahora, variante=_var(1),
+                    cantidad=1, precio=10000000))
+    s = _panel_con(c, categoria="WIDE LEG")
+    assert s["monto_devuelto_centavos"] == 0 and s["venta_neta_centavos"] == 20000000
+    k = _panel_con(c, categoria="SKINNY")
+    assert k["monto_devuelto_centavos"] == 10000000
+    assert k["venta_neta_centavos"] == 10000000
