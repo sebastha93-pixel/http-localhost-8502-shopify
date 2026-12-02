@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -35,6 +36,8 @@ _parar = threading.Event()
 _candado = threading.Lock()
 
 ultimo: dict = {"corrio_en": None, "ok": None, "tiendas": None, "error": None}
+#  La última lista completa de productos de Siigo y cuándo se leyó.
+_lectura: dict = {"productos": None, "en": None}
 
 
 def correr_ahora() -> dict:
@@ -65,12 +68,19 @@ def correr_ahora() -> dict:
         except Exception as e:  # noqa: BLE001 — no frena el inventario
             log.warning("[retail-inventario] no se pudo traer las clientas "
                         "corregidas en Siigo: %s", e)
-        r = sincronizar(url, aplicar=True)
+        # La lista de productos se trae AQUÍ y no dentro de `sincronizar`: el
+        # vigía de la mañana la reusa en vez de pedirle 50 páginas más a Siigo.
+        from backend.modules.retail.catalogo_desde_siigo import _traer_productos
+        productos = _traer_productos()
+        r = sincronizar(url, productos=productos, aplicar=True)
+        _lectura.update({"productos": productos, "en": time.monotonic()})
         ultimo.update({
             "corrio_en": datetime.now(timezone.utc).isoformat(), "ok": True,
             "error": None,
             "tiendas": {t: {k: v for k, v in d.items() if k != "problemas"}
-                        for t, d in r["tiendas"].items()}})
+                        for t, d in r["tiendas"].items()},
+            "fuera": {t: list(d.get("problemas") or [])
+                      for t, d in r["tiendas"].items()}})
         for tienda, d in r["tiendas"].items():
             if d["nuevos"] or d["saldos_cambiados"] or d["puestos_en_cero"]:
                 log.info("[retail-inventario] %s: %d nuevas, %d saldos, %d en "
@@ -97,6 +107,25 @@ def _alerta_diaria() -> None:
     ultimo["alerta"] = r
 
 
+def _vigia_diario() -> None:
+    """El vigía de la mañana (`retail/vigia.py`). Igual que la alerta: se
+    intenta en cada pasada y él sabe si toca y si ya salió."""
+    from backend.core.fechas import parse_iso_utc
+    from backend.modules.retail import vigia
+    url = os.environ.get("RETAIL_DATABASE_URL", "").strip()
+    if not url:
+        return
+    fresca = (_lectura["productos"] is not None and _lectura["en"] is not None
+              and time.monotonic() - _lectura["en"] < 30 * 60)
+    sinc = {"ok": ultimo.get("ok"), "error": ultimo.get("error"),
+            "fuera": ultimo.get("fuera") or {},
+            "corrio_en_dt": (parse_iso_utc(ultimo["corrio_en"])
+                             if ultimo.get("corrio_en") else None)}
+    ultimo["vigia"] = vigia.enviar_la_de_ayer(
+        url, productos=_lectura["productos"] if fresca else None,
+        sincronizacion=sinc)
+
+
 def _bucle() -> None:
     if _parar.wait(RETRASO_INICIAL):
         return
@@ -109,6 +138,10 @@ def _bucle() -> None:
             _alerta_diaria()
         except Exception as e:  # noqa: BLE001
             log.error("[retail-inventario] alerta diaria fallida: %s", e)
+        try:
+            _vigia_diario()
+        except Exception as e:  # noqa: BLE001
+            log.error("[retail-vigia] vigía fallido: %s", e)
         _parar.wait(INTERVALO_SEGUNDOS)
 
 
