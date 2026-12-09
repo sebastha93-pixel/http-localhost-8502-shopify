@@ -85,8 +85,14 @@ def sincronizar(url: str, *, productos: Optional[List[dict]] = None,
         with motor.connect() as c:
             tx = c.begin()
             ubicaciones = c.execute(text("""
-                SELECT id, tienda_id, siigo_bodega_id FROM retail.ubicaciones
+                SELECT id, tienda_id, siigo_bodega_id FROM retail.ubicaciones u
                  WHERE tipo = 'tienda' AND siigo_bodega_id IS NOT NULL
+                   -- Una tienda sin ninguna caja activa está cerrada (una
+                   -- feria que terminó). Su bodega queda en cero cuando se
+                   -- devuelve la mercancía, y el freno de «media tienda en
+                   -- cero» tumbaría la sincronización de TODAS. Se deja quieta.
+                   AND EXISTS (SELECT 1 FROM retail.cajas k
+                                WHERE k.tienda_id = u.tienda_id AND k.activa)
                  ORDER BY id
             """)).mappings().all()
             # Lo que tiene existencia en alguna tienda y Siigo trae sin precio:
