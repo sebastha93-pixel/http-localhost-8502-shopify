@@ -162,6 +162,21 @@ def test_una_lectura_que_dejaria_media_tienda_en_cero_NO_se_aplica(base):
     assert len([s for s in _saldos(base).values() if s == 3]) == 40
 
 
+def test_cerrada_la_caja_de_una_tienda_la_sincronizacion_la_deja_quieta(base):
+    """Al cerrar una feria se apaga su caja y contabilidad devuelve todo a la
+    bodega principal. Esa bodega queda en cero: sin esto, el freno de
+    «media tienda en cero» tumbaría la sincronización de TODAS las tiendas."""
+    todos = [_p(f"9{n:04d}-1T6", "JEAN", arrayanes=3, florida=1) for n in range(40)]
+    _sinc(todos)
+    with base.begin() as c:
+        c.execute(text("UPDATE retail.cajas SET activa = false WHERE tienda_id = 'arrayanes'"))
+    vacia = [_p(f"9{n:04d}-1T6", "JEAN", arrayanes=0, florida=2) for n in range(40)]
+    r = _sinc(vacia)
+    assert "arrayanes" not in r["tiendas"]
+    assert set(_saldos(base, "tienda:florida").values()) == {2}
+    assert set(_saldos(base).values()) == {3}      # la cerrada no se tocó
+
+
 def test_el_ensayo_no_escribe(base):
     from backend.modules.retail.sincronizar_inventario import sincronizar
     r = sincronizar(URL, productos=[_p("26602-1T6", "JEAN", arrayanes=2)],

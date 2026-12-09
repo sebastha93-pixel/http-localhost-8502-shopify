@@ -141,9 +141,29 @@ def test_el_ensayo_corre_todo_y_no_deja_nada(base_vacia):
 
     r = sembrar(URL)
     assert r["aplicado"] is False
-    assert sorted(r["tiendas"]) == ["arrayanes", "feria", "florida"]
-    assert len(r["cajas"]) == 4 and len(r["ubicaciones"]) == 3
+    assert sorted(r["tiendas"]) == ["arrayanes", "bazar", "feria", "florida"]
+    assert len(r["cajas"]) == 5 and len(r["ubicaciones"]) == 4
     assert _leer_sync(base_vacia, "SELECT count(*) FROM retail.tiendas")[0][0] == 0
+
+
+def test_el_bazar_entra_APAGADO_y_sin_bodega_hasta_que_siigo_la_tenga(base_vacia):
+    """Bodega, centro de costos y vendedor los crea contabilidad en Siigo. Con
+    un id adivinado la factura saldría de otra bodega; mientras no estén, la
+    caja no vende y la sincronización no toca la tienda."""
+    from backend.modules.retail.sembrar_tiendas import sembrar
+
+    sembrar(URL, aplicar=True)
+    assert _leer_sync(base_vacia, "SELECT activa, siigo_documento_id, prefijo_factura "
+                                  "FROM retail.cajas WHERE id = 'bazar_caja1'") == [
+        (False, 27153, "BAZPOS")]
+    assert _leer_sync(base_vacia, "SELECT siigo_bodega_id, siigo_vendedor_id, "
+                                  "vende_con_envio FROM retail.tiendas WHERE id = 'bazar'") == [
+        (None, None, False)]
+    assert _leer_sync(base_vacia, "SELECT siigo_bodega_id FROM retail.ubicaciones "
+                                  "WHERE id = 'tienda:bazar'") == [(None,)]
+    assert sorted(r[0] for r in _leer_sync(
+        base_vacia, "SELECT siigo_forma_pago_id FROM retail.medios_pago "
+                    "WHERE tienda_id = 'bazar'")) == [8844, 44998]
 
 
 def test_volver_a_sembrar_no_pisa_lo_corregido_a_mano(base_vacia):

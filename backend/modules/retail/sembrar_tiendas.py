@@ -1,5 +1,6 @@
-"""Las tiendas reales del POS: Florida (dos cajas), Arrayanes (una) y la
-Feria (una, desde un iPad; 2026-11-03).
+"""Las tiendas reales del POS: Florida (dos cajas), Arrayanes (una), la
+Feria (una, desde un iPad; 2026-11-03) y el Bazar de Marcas (12 al 16 de
+diciembre de 2026, una caja).
 
 POR QUÉ EXISTE. La base de producción se migró el 2026-08-29 y quedó sin
 tienda, sin caja, sin ubicación y sin efectivo. Las migraciones 0016 y 0018
@@ -94,6 +95,20 @@ TIENDAS = [
         # En una feria no se para una venta por un conteo atrasado.
         "permite_stock_negativo": True,
     },
+    {
+        # EL BAZAR DE MARCAS (Sebastián, 2026-12-09): del 12 al 16 de
+        # diciembre, a la vez que Plaza de Wein; atienden Sebastián y
+        # Christian. Sólo se vende lo que está allá (sin pedido con envío).
+        # ENTRA APAGADA: bodega, centro de costos y vendedor de Siigo los
+        # crea contabilidad y se cargan por UPDATE al prenderla
+        # (`auditoria-railway-oct2026/bazar_dic/prender_bazar.py`). Sin
+        # bodega la sincronización no la toca; sin caja activa no se vende.
+        **_EMPRESA,
+        "id": "bazar", "nombre": "Bazar de Marcas",
+        "siigo_nc_documento_id": 11817,
+        "direccion": "Bazar de Marcas", "telefono": "3122851520",
+        "permite_stock_negativo": True,
+    },
 ]
 
 #  Un prefijo POR TIENDA: las dos cajas de Florida numeran del mismo rango
@@ -144,6 +159,17 @@ CAJAS = [
      "autorizacion_numero": "18764118209870", "autorizacion_desde": 1477,
      "autorizacion_hasta": 5000,
      "autorizacion_aprobada": date(2026, 11, 5), "autorizacion_meses": 24},
+    # EL BAZAR FACTURA CON EL COMPROBANTE DE PLAZA DE WEIN (TPFE, 27153):
+    # su resolución está vigente y tiene números de sobra, y una resolución
+    # nueva de la DIAN no llega en tres días. Las ventas quedan aparte por el
+    # centro de costos y la bodega. Prefijo interno propio, BAZPOS.
+    {"id": "bazar_caja1", "tienda_id": "bazar", "nombre": "Caja Bazar",
+     "prefijo_factura": "BAZPOS", "siigo_documento_id": 27153,
+     "autorizacion_prefijo": "TPFE",
+     "autorizacion_numero": "18764118209870", "autorizacion_desde": 1477,
+     "autorizacion_hasta": 5000,
+     "autorizacion_aprobada": date(2026, 11, 5), "autorizacion_meses": 24,
+     "activa": False},
 ]
 
 UBICACIONES = [
@@ -153,6 +179,8 @@ UBICACIONES = [
      "tienda_id": "arrayanes", "siigo_bodega_id": 37},
     {"id": "tienda:feria", "tipo": "tienda", "nombre": "Feria",
      "tienda_id": "feria", "siigo_bodega_id": 4091},
+    {"id": "tienda:bazar", "tipo": "tienda", "nombre": "Bazar de Marcas",
+     "tienda_id": "bazar", "siigo_bodega_id": None},
 ]
 
 #  El efectivo y el datáfono son DE CADA TIENDA: en Siigo son cuentas
@@ -185,6 +213,14 @@ MEDIOS = [
      "permite_vuelto": True, "orden": 0, "exige_referencia": False},
     {"id": "datafono_feria", "nombre": "Datáfono", "tipo": "tarjeta",
      "tienda_id": "feria", "siigo_forma_pago_id": 8844,
+     "permite_vuelto": False, "orden": 1, "exige_referencia": True},
+    # El bazar: igual que la feria. Su datáfono Wompi es exclusivo, pero en
+    # Siigo va a la misma cuenta de Wompi (8844); se cuadra por medio de pago.
+    {"id": "efectivo_bazar", "nombre": "Efectivo", "tipo": "efectivo",
+     "tienda_id": "bazar", "siigo_forma_pago_id": 44998,
+     "permite_vuelto": True, "orden": 0, "exige_referencia": False},
+    {"id": "datafono_bazar", "nombre": "Datáfono Wompi", "tipo": "tarjeta",
+     "tienda_id": "bazar", "siigo_forma_pago_id": 8844,
      "permite_vuelto": False, "orden": 1, "exige_referencia": True},
 ]
 
