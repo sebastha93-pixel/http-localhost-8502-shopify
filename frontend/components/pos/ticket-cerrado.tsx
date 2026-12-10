@@ -30,8 +30,12 @@ import { Tirilla, TirillaImpresa } from "@/components/pos/tirilla";
  * que un tercero conteste (ADR-002); el papel sí puede esperarlo un momento.
  */
 
-/** Cuánto se espera la factura antes de imprimir el comprobante. */
-const ESPERA_FACTURA_MS = 20_000;
+/** Cuánto se espera la factura antes de imprimir el comprobante. Un poco más
+ *  que la ventana en la que el servidor le pregunta a la DIAN (~30 s; ver
+ *  `SiigoIO.consultas_inmediatas`): con 20 s, una factura que la DIAN validaba
+ *  a los 25 salía como comprobante sin QR y había que reimprimirla. Si hay
+ *  fila, «Imprimir ya» corta la espera. */
+const ESPERA_FACTURA_MS = 40_000;
 const CADA_MS = 1_500;
 export function TicketCerrado({
   ticket,
