@@ -1182,3 +1182,23 @@ def test_la_nota_credito_que_nunca_llego_si_se_reenvia_pasado_el_plazo(entorno, 
         minutes=5 + emisor_factura.MINUTOS_SIN_REENVIAR + 2))
     assert r.procesados == 1, r.errores
     assert len(siigo.nc_enviadas) == 2 and len(siigo.nc_en_siigo) == 1
+
+
+def test_la_caja_espera_lo_que_la_dian_suele_tardar():
+    """Medido en Florida el 2026-12-09: la DIAN tardó 10–30 s en varias
+    facturas. Si el servidor deja de preguntar antes, la factura queda para la
+    vuelta de la cola (1–2 min); si la caja deja de esperar antes que el
+    servidor, imprime el comprobante sin QR aunque la factura llegue enseguida."""
+    import re
+    from pathlib import Path
+
+    from backend.modules.retail.infrastructure.siigo.emisor_factura import SiigoIO
+
+    ventana_s = SiigoIO.consultas_inmediatas * SiigoIO.pausa
+    assert ventana_s >= 30
+
+    tsx = (Path(__file__).resolve().parents[3]
+           / "frontend/components/pos/ticket-cerrado.tsx").read_text()
+    espera_ms = int(re.search(r"ESPERA_FACTURA_MS = ([\d_]+);", tsx)
+                    .group(1).replace("_", ""))
+    assert espera_ms / 1000 > ventana_s

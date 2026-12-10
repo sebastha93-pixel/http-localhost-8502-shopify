@@ -137,10 +137,17 @@ class SiigoIO:
     retail tiene que poder cargarse sin él.
     """
 
-    #  La DIAN suele validar en segundos. Se le pregunta unas pocas veces ahí
-    #  mismo —la clienta está esperando su factura en el mostrador— y si no,
-    #  se sigue preguntando desde la cola. La pausa respeta el ~1 req/s.
-    consultas_inmediatas = 4
+    #  La DIAN suele validar en segundos. Se le pregunta ahí mismo —la clienta
+    #  está esperando su factura en el mostrador— y si no, se sigue
+    #  preguntando desde la cola. La pausa respeta el ~1 req/s.
+    #
+    #  UNOS 30 SEGUNDOS, NO 8 (2026-12-09). Con 4 consultas la ventana era de
+    #  ~8 s; medido en Florida ese día, la DIAN tardó 10–30 s en varias
+    #  facturas, y cuando se pasaba de los 8 s la factura quedaba para la
+    #  vuelta de la cola de cada dos minutos: 95 y 108 s con la cajera
+    #  reimprimiendo la tirilla sin QR. Esperar aquí no bloquea a nadie: corre
+    #  en su propia tarea y las otras cajas toman sus trabajos con SKIP LOCKED.
+    consultas_inmediatas = 15
     pausa = 2.0
 
     async def leer_factura(self, siigo_id: str) -> dict:
