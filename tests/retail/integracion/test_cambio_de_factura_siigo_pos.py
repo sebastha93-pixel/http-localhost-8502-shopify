@@ -1402,6 +1402,25 @@ def test_bazar_cada_prenda_queda_en_el_precio_de_su_color(tienda):
         ("26602-1T6", 14_000_000, "Amarillo $59.900", "promocion:bazar_colores")]
 
 
+def test_bazar_el_mismo_fit_en_dos_colores_va_en_la_misma_venta(tienda):
+    """Una SEGUNDA SKINNY roja y otra verde: el mismo código dos veces, cada
+    línea con su color y su precio (Sebastián, 2026-12-11)."""
+    _colores(tienda)
+    r = _vender_lineas(tienda, [
+        {"sku": "95613-1T12", "cantidad": 1, "precio_unitario_centavos": 14_990_000,
+         "promocion_id": "bazar_colores", "color": "Rojo"},
+        {"sku": "95613-1T12", "cantidad": 1, "precio_unitario_centavos": 14_990_000,
+         "promocion_id": "bazar_colores", "color": "Verde"}],
+        pagos=[{"medio_pago_id": "efectivo_arrayanes",
+                "monto_centavos": 3_990_000 + 7_990_000, "es_efectivo": True}])
+    assert r.status_code == 200, r.text
+    assert r.json()["total_centavos"] == 3_990_000 + 7_990_000
+    assert _todas(tienda, """SELECT sku, descuento_monto, descuento_motivo
+        FROM retail.venta_lineas ORDER BY orden""") == [
+        ("95613-1T12", 11_000_000, "Rojo $39.900"),
+        ("95613-1T12", 7_000_000, "Verde $79.900")]
+
+
 def test_bazar_el_color_nunca_sube_un_precio(tienda):
     """Una prenda que ya vale menos que su color se vende a lo que vale."""
     _colores(tienda)

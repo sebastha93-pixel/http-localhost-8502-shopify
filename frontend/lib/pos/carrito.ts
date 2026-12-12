@@ -32,4 +32,13 @@ export interface LineaCarrito {
   /** El color de la etiqueta, en el Bazar (precio por color). Lo escoge la
    *  cajera; el precio de cada color lo pone la promoción. */
   color?: string;
+  /** Identifica la línea cuando el mismo código va dos veces: una SEGUNDA
+   *  SKINNY roja y otra verde (el Bazar, 2026-12-11). Sin ella, la línea es
+   *  su SKU, como siempre. */
+  clave?: string;
+}
+
+/** Con qué se identifica una línea del carrito: su clave o, si no tiene, su SKU. */
+export function claveDe(l: LineaCarrito): string {
+  return l.clave ?? l.sku;
 }
