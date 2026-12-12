@@ -10,6 +10,7 @@
  * una línea que ya tiene un descuento a mano: serían dos descuentos encima.
  */
 import type { LineaCarrito } from "./carrito";
+import { formatear } from "./dinero";
 
 export interface Promocion {
   id: string;
@@ -28,6 +29,10 @@ export interface Promocion {
   /** `porcentaje_por_referencia` (la Black Week): `{"93634-1": 70}`. Lo
    *  que no está en la lista no lleva descuento. */
   porcentajes?: Record<string, number>;
+  /** `precio_por_referencia` (el Bazar por colores): `{"93634-1": 3990000}`
+   *  en centavos. La prenda de la lista queda en ese precio; lo que no está
+   *  se vende a su precio de siempre. */
+  precios?: Record<string, number>;
   hasta: string;
 }
 
@@ -57,8 +62,12 @@ export function conPromocion(
   const pctDe = new Map(Object.entries(porRef?.porcentajes ?? {})
     .map(([r, v]) => [r.toUpperCase(), Number(v)] as const)
     .filter(([, v]) => v > 0 && v < 100));
+  const fijo = vigentes.find((p) => p.tipo === "precio_por_referencia" && p.precios);
+  const precioDe = new Map(Object.entries(fijo?.precios ?? {})
+    .map(([r, v]) => [r.toUpperCase(), Number(v)] as const)
+    .filter(([, v]) => v > 0));
   const limpias = lineas.map((l) => ({ ...l, descuentoValor: undefined, promocionId: undefined }));
-  if (!segunda && !pct && !regalo && !porRef) return limpias;
+  if (!segunda && !pct && !regalo && !porRef && !fijo) return limpias;
   const refsRegalo = new Set((regalo?.referencias ?? []).map((r) => r.toUpperCase()));
   const esRegalo = (l: LineaCarrito) => refsRegalo.has(referenciaDe(l.sku));
 
@@ -89,6 +98,13 @@ export function conPromocion(
                descuentoMotivo: d ? segunda!.nombre : l.descuentoMotivo };
     }
     const ref = referenciaDe(l.sku);
+    // El precio por color del Bazar, como en el servidor: nunca sube un precio.
+    const precioFijo = precioDe.get(ref);
+    if (fijo && precioFijo && !l.descuentoPct) {
+      const d = Math.max(l.precioConIva - precioFijo, 0) * l.cantidad;
+      return { ...l, promocionId: fijo.id, descuentoValor: d || undefined,
+               descuentoMotivo: d ? `${fijo.nombre} ${formatear(precioFijo)}` : l.descuentoMotivo };
+    }
     // La Black Week antes que el porcentaje general, como en el servidor.
     const suyo = pctDe.get(ref);
     if (porRef && suyo && !l.descuentoPct && !refs.has(ref) && !(regalo && esRegalo(l))) {
