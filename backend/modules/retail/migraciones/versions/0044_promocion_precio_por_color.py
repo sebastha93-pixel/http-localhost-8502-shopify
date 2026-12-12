@@ -1,9 +1,10 @@
-"""Promoción de PRECIO FIJO POR REFERENCIA: el Bazar de Marcas por colores
-(Sebastián, 2026-12-11). Rojo $39.900, amarillo $59.900, verde $79.900: cada
-referencia de la lista queda en el precio de su color.
+"""Promoción de PRECIO POR COLOR: el Bazar de Marcas (Sebastián, 2026-12-11).
+Cada prenda lleva una etiqueta de color y vale lo de su color: rojo $39.900,
+amarillo $59.900, verde $79.900. No hay lista de referencias por color: la
+cajera escoge el color de la etiqueta en cada prenda.
 
-  · `precios`: `{"93634-1": 3990000, ...}` en centavos. Lo que no está en la
-    lista se vende a su precio de siempre.
+  · `precios`: `{"Rojo": 3990000, "Amarillo": 5990000, "Verde": 7990000}` en
+    centavos. Una prenda sin color se vende a su precio de siempre.
 
 Aditiva: la columna nueva tiene valor por omisión y las promociones viejas no
 cambian.
@@ -40,17 +41,17 @@ def upgrade() -> None:
     op.execute(f"""
         ALTER TABLE retail.promociones
             ADD CONSTRAINT promociones_tipo_check CHECK (
-                tipo IN ({_TIPOS_VIEJOS}, 'precio_por_referencia')),
+                tipo IN ({_TIPOS_VIEJOS}, 'precio_por_color')),
             ADD CONSTRAINT promociones_valor_check CHECK (
                 {_VALOR_VIEJO}
-             OR (tipo = 'precio_por_referencia'
+             OR (tipo = 'precio_por_color'
                  AND jsonb_typeof(precios) = 'object'
                  AND precios <> '{{}}'::jsonb))
     """)
 
 
 def downgrade() -> None:
-    op.execute("DELETE FROM retail.promociones WHERE tipo = 'precio_por_referencia'")
+    op.execute("DELETE FROM retail.promociones WHERE tipo = 'precio_por_color'")
     op.execute("""
         ALTER TABLE retail.promociones
             DROP CONSTRAINT IF EXISTS promociones_valor_check,

@@ -29,4 +29,7 @@ export interface LineaCarrito {
    *  lo calcula `conPromocion` cada vez, y el servidor lo vuelve a calcular. */
   descuentoValor?: number;
   promocionId?: string;
+  /** El color de la etiqueta, en el Bazar (precio por color). Lo escoge la
+   *  cajera; el precio de cada color lo pone la promoción. */
+  color?: string;
 }

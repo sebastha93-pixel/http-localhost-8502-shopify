@@ -64,6 +64,9 @@ class LineaEntrada(BaseModel):
     #  La caja marca las líneas que entran a la promoción vigente. El
     #  descuento NO viaja: lo vuelve a calcular el servidor.
     promocion_id: Optional[str] = None
+    #  El color de la etiqueta, en una promoción de precio por color (el
+    #  Bazar). Lo escoge la cajera; el precio de ese color lo pone el servidor.
+    color: Optional[str] = Field(default=None, max_length=40)
 
 
 class PagoEntrada(BaseModel):
@@ -415,25 +418,31 @@ async def _armar(entrada: VentaEntrada, uow, usuario_id: str) -> tuple:
     por_ref = next((p for p in promos if p["tipo"] == "porcentaje_por_referencia"), None)
     pct_por_ref = {str(k).upper(): Decimal(str(v))
                    for k, v in ((por_ref or {}).get("porcentajes") or {}).items()}
-    # PRECIO FIJO POR REFERENCIA (el Bazar por colores, 2026-12-11): la prenda
-    # de la lista queda en el precio de su color. Si ya vale menos, se vende a
-    # lo que vale: la promoción nunca sube un precio.
-    fijo = next((p for p in promos if p["tipo"] == "precio_por_referencia"), None)
-    precio_fijo = {str(k).upper(): int(v)
-                   for k, v in ((fijo or {}).get("precios") or {}).items()}
+    # PRECIO POR COLOR (el Bazar de Marcas, 2026-12-11): la prenda queda en el
+    # precio del color de su etiqueta, que escoge la cajera. El precio de cada
+    # color lo pone la promoción, no la caja. Si la prenda ya vale menos, se
+    # vende a lo que vale: el color nunca sube un precio.
+    fijo = next((p for p in promos if p["tipo"] == "precio_por_color"), None)
+    precio_color = {str(k).strip().upper(): (str(k), int(v))
+                    for k, v in ((fijo or {}).get("precios") or {}).items()}
     promo_fijo: dict = {}
     promo_pct: dict = {}
     for l in marcadas:
         p = por_id[l.promocion_id]
-        if p["tipo"] == "precio_por_referencia" and not a_mano(l):
-            precio = precio_fijo.get(referencia_de(l.sku))
-            if not precio or precio <= 0:
+        if p["tipo"] == "precio_por_color":
+            if a_mano(l):
                 raise ReglaDeNegocio(
-                    f"{l.sku} no tiene precio en {p['nombre']}. Actualiza la "
-                    f"pantalla y vuelve a cobrar.")
+                    f"{l.sku}: una prenda con color no lleva además otro "
+                    f"descuento. Quita uno de los dos.")
+            nombre, precio = precio_color.get((l.color or "").strip().upper(),
+                                              (None, 0))
+            if not nombre or precio <= 0:
+                raise ReglaDeNegocio(
+                    f"{l.sku}: escoge el color de la etiqueta "
+                    f"({', '.join(n for n, _ in precio_color.values())}).")
             rebaja = max(int(l.precio_unitario_centavos) - precio, 0) * int(l.cantidad)
             if rebaja:
-                promo_fijo[l.sku] = (p, rebaja, f"{p['nombre']} "
+                promo_fijo[l.sku] = (p, rebaja, f"{nombre} "
                                      f"{Dinero(precio, entrada.moneda).formateado()}")
             continue
         if p["tipo"] not in ("porcentaje", "porcentaje_por_referencia") or a_mano(l):
