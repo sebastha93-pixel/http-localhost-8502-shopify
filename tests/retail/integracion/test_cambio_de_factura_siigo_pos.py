@@ -1364,6 +1364,95 @@ def test_con_black_week_y_porcentaje_general_cada_prenda_va_a_una(tienda):
     assert r.status_code == 200, r.text
 
 
+# ── Precio por color: el Bazar de Marcas ───────────────────────────────────
+# Cada prenda lleva una etiqueta de color; la cajera escoge el color y el
+# precio de ese color lo pone la promoción.
+
+_COLORES = {"Rojo": 3_990_000, "Amarillo": 5_990_000, "Verde": 7_990_000}
+
+
+def _colores(t, tiendas=("arrayanes",), id_="bazar_colores"):
+    import json as _json
+    with t["motor"].begin() as c:
+        c.execute(text("""
+            INSERT INTO retail.promociones
+                (id, nombre, tipo, precios, tiendas, desde, hasta)
+            VALUES (:id, 'Bazar', 'precio_por_color',
+                    CAST(:p AS jsonb), :t,
+                    now() - interval '1 day', now() + interval '1 day')
+        """), {"id": id_, "p": _json.dumps(_COLORES), "t": list(tiendas)})
+
+
+def test_bazar_cada_prenda_queda_en_el_precio_de_su_color(tienda):
+    """Rojo $39.900 y amarillo $59.900. Pasa aunque la asesora tenga tope de
+    10 %: es un precio de la tienda, no un descuento de quien cobra."""
+    _colores(tienda)
+    r = _vender_lineas(tienda, [
+        {"sku": "95613-1T12", "cantidad": 1, "precio_unitario_centavos": 14_990_000,
+         "promocion_id": "bazar_colores", "color": "Rojo"},
+        {"sku": "26602-1T6", "cantidad": 2, "precio_unitario_centavos": 12_990_000,
+         "promocion_id": "bazar_colores", "color": "amarillo"}],
+        pagos=[{"medio_pago_id": "efectivo_arrayanes",
+                "monto_centavos": 3_990_000 + 2 * 5_990_000, "es_efectivo": True}])
+    assert r.status_code == 200, r.text
+    assert r.json()["total_centavos"] == 3_990_000 + 2 * 5_990_000
+    assert _todas(tienda, """SELECT sku, descuento_monto, descuento_motivo, autorizado_por
+        FROM retail.venta_lineas ORDER BY orden""") == [
+        ("95613-1T12", 11_000_000, "Rojo $39.900", "promocion:bazar_colores"),
+        ("26602-1T6", 14_000_000, "Amarillo $59.900", "promocion:bazar_colores")]
+
+
+def test_bazar_el_color_nunca_sube_un_precio(tienda):
+    """Una prenda que ya vale menos que su color se vende a lo que vale."""
+    _colores(tienda)
+    with tienda["motor"].begin() as c:
+        c.execute(text("UPDATE retail.variantes SET precio_con_iva = 3000000 "
+                       "WHERE sku = '26602-1T6'"))
+    r = _vender_lineas(tienda, [
+        {"sku": "26602-1T6", "cantidad": 1, "precio_unitario_centavos": 3_000_000,
+         "promocion_id": "bazar_colores", "color": "Amarillo"}])
+    assert r.status_code == 200, r.text
+    assert r.json()["total_centavos"] == 3_000_000
+
+
+def test_bazar_sin_color_la_prenda_va_a_su_precio_normal(tienda):
+    """La caja no la marca: no lleva promoción ni color."""
+    _colores(tienda)
+    r = _vender_lineas(tienda, [
+        {"sku": "26602-1T6", "cantidad": 1, "precio_unitario_centavos": 12_990_000}])
+    assert r.status_code == 200, r.text
+    assert r.json()["total_centavos"] == 12_990_000
+
+
+def test_bazar_sin_color_o_con_un_color_que_no_existe_no_cobra(tienda):
+    _colores(tienda)
+    for color in (None, "Azul"):
+        linea = {"sku": "26602-1T6", "cantidad": 1,
+                 "precio_unitario_centavos": 12_990_000,
+                 "promocion_id": "bazar_colores"}
+        if color:
+            linea["color"] = color
+        r = _vender_lineas(tienda, [linea])
+        assert r.status_code == 400 and "escoge el color" in r.text
+
+
+def test_bazar_los_colores_son_solo_del_bazar(tienda):
+    """Los colores no aplican en las otras tiendas."""
+    _colores(tienda, tiendas=("bazar",))
+    r = _vender_lineas(tienda, [
+        {"sku": "95613-1T12", "cantidad": 1, "precio_unitario_centavos": 14_990_000,
+         "promocion_id": "bazar_colores", "color": "Rojo"}])
+    assert r.status_code == 400 and "ya no está vigente" in r.text
+
+
+def test_la_caja_recibe_los_precios_por_color(tienda):
+    _colores(tienda)
+    d = tienda["c"].get("/api/retail/caja/contexto",
+                        params={"caja_id": "arrayanes_caja1"}).json()
+    [p] = d["promociones"]
+    assert (p["tipo"], p["precios"]) == ("precio_por_color", _COLORES)
+
+
 # ── El regalo por monto: la pañoleta desde $149.900 ─────────────────────────
 # En el fixture no hay P004: hace de pañoleta la 26602-1 ($129.900).
 

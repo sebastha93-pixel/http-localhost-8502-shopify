@@ -64,6 +64,9 @@ class LineaEntrada(BaseModel):
     #  La caja marca las líneas que entran a la promoción vigente. El
     #  descuento NO viaja: lo vuelve a calcular el servidor.
     promocion_id: Optional[str] = None
+    #  El color de la etiqueta, en una promoción de precio por color (el
+    #  Bazar). Lo escoge la cajera; el precio de ese color lo pone el servidor.
+    color: Optional[str] = Field(default=None, max_length=40)
 
 
 class PagoEntrada(BaseModel):
@@ -415,9 +418,33 @@ async def _armar(entrada: VentaEntrada, uow, usuario_id: str) -> tuple:
     por_ref = next((p for p in promos if p["tipo"] == "porcentaje_por_referencia"), None)
     pct_por_ref = {str(k).upper(): Decimal(str(v))
                    for k, v in ((por_ref or {}).get("porcentajes") or {}).items()}
+    # PRECIO POR COLOR (el Bazar de Marcas, 2026-12-11): la prenda queda en el
+    # precio del color de su etiqueta, que escoge la cajera. El precio de cada
+    # color lo pone la promoción, no la caja. Si la prenda ya vale menos, se
+    # vende a lo que vale: el color nunca sube un precio.
+    fijo = next((p for p in promos if p["tipo"] == "precio_por_color"), None)
+    precio_color = {str(k).strip().upper(): (str(k), int(v))
+                    for k, v in ((fijo or {}).get("precios") or {}).items()}
+    promo_fijo: dict = {}
     promo_pct: dict = {}
     for l in marcadas:
         p = por_id[l.promocion_id]
+        if p["tipo"] == "precio_por_color":
+            if a_mano(l):
+                raise ReglaDeNegocio(
+                    f"{l.sku}: una prenda con color no lleva además otro "
+                    f"descuento. Quita uno de los dos.")
+            nombre, precio = precio_color.get((l.color or "").strip().upper(),
+                                              (None, 0))
+            if not nombre or precio <= 0:
+                raise ReglaDeNegocio(
+                    f"{l.sku}: escoge el color de la etiqueta "
+                    f"({', '.join(n for n, _ in precio_color.values())}).")
+            rebaja = max(int(l.precio_unitario_centavos) - precio, 0) * int(l.cantidad)
+            if rebaja:
+                promo_fijo[l.sku] = (p, rebaja, f"{nombre} "
+                                     f"{Dinero(precio, entrada.moneda).formateado()}")
+            continue
         if p["tipo"] not in ("porcentaje", "porcentaje_por_referencia") or a_mano(l):
             continue
         ref = referencia_de(l.sku)
@@ -489,6 +516,13 @@ async def _armar(entrada: VentaEntrada, uow, usuario_id: str) -> tuple:
                                 motivo=segunda["nombre"]),
                 tope_de_quien_aplica=Decimal(100),
                 aplicado_por=f"promocion:{segunda['id']}")
+        elif entrada_linea.promocion_id and entrada_linea.sku in promo_fijo:
+            p, rebaja, motivo = promo_fijo.pop(entrada_linea.sku)
+            venta.aplicar_descuento_linea(
+                linea.numero,
+                Descuento.valor(Dinero(rebaja, entrada.moneda), motivo=motivo),
+                tope_de_quien_aplica=Decimal(100),
+                aplicado_por=f"promocion:{p['id']}")
         elif entrada_linea.promocion_id and entrada_linea.sku in promo_pct:
             p, pct, motivo = promo_pct.pop(entrada_linea.sku)
             venta.aplicar_descuento_linea(
@@ -606,7 +640,8 @@ async def _promociones_vigentes(sesion, tienda_id: str) -> list:
     from sqlalchemy import text as _t
     filas = (await sesion.execute(_t("""
         SELECT DISTINCT ON (tipo) id, nombre, tipo, precio_centavos, porcentaje,
-               minimo_centavos, referencias, excluidas, porcentajes, hasta
+               minimo_centavos, referencias, excluidas, porcentajes, precios,
+               hasta
           FROM retail.promociones
          WHERE activa AND now() >= desde AND now() < hasta
            AND (cardinality(tiendas) = 0 OR :t = ANY(tiendas))
@@ -1229,6 +1264,8 @@ def _promo_para_caja(p: Optional[dict]) -> Optional[dict]:
             "excluidas": list(p.get("excluidas") or []),
             "porcentajes": {str(k): float(v)
                             for k, v in (p.get("porcentajes") or {}).items()},
+            "precios": {str(k): int(v)
+                        for k, v in (p.get("precios") or {}).items()},
             "hasta": p["hasta"].isoformat()}
 
 

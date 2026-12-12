@@ -57,7 +57,7 @@ import {
   type Tirilla as TirillaDatos,
 } from "@/lib/pos/api";
 import { nuevoUlid } from "@/lib/pos/ulid";
-import { conPromocion, descuentoDeLinea, regaloPendiente } from "@/lib/pos/promo";
+import { coloresDe, conPromocion, descuentoDeLinea, promoDeColores, regaloPendiente } from "@/lib/pos/promo";
 import {
   confirmada,
   encolar,
@@ -561,6 +561,11 @@ function PantallaVenta({ CAJA, onOtraCaja }: {
     return () => clearInterval(t);
   }, [hayDialogo, fase]);
 
+  // El color de la etiqueta (el Bazar): tocar el mismo color lo quita.
+  const cambiarColor = (sku: string, color: string) =>
+    setLineas((prev) => prev.map((l) => l.sku !== sku ? l
+      : { ...l, color: l.color === color ? undefined : color }));
+
   const cambiarCantidad = (sku: string, cantidad: number) =>
     setLineas((prev) =>
       cantidad <= 0
@@ -731,6 +736,7 @@ function PantallaVenta({ CAJA, onOtraCaja }: {
             : {}),
           // Sólo la marca: cuánto se descuenta lo calcula el servidor.
           ...(l.promocionId ? { promocion_id: l.promocionId } : {}),
+          ...(l.promocionId && l.color ? { color: l.color } : {}),
         })),
       pagos,
       ...(conEnvio ? {
@@ -1142,6 +1148,8 @@ function PantallaVenta({ CAJA, onOtraCaja }: {
                   aviso={aviso}
                   onCantidad={cambiarCantidad}
                   onDescuento={setDescontando}
+                  colores={conEnvio ? [] : coloresDe(promoDeColores(contexto?.promociones))}
+                  onColor={cambiarColor}
                   onCobrar={() => setFase("cobrando")}
                   cliente={cliente}
                   onAsignarCliente={setCliente}

@@ -25,6 +25,8 @@ export function CarritoPanel({
   onAsignarCliente,
   onQuitarCliente,
   onCrearCliente,
+  colores = [],
+  onColor,
 }: {
   lineas: LineaCarrito[];
   totales: { base: number; iva: number; descuento: number; total: number };
@@ -36,6 +38,9 @@ export function CarritoPanel({
   onAsignarCliente: (c: Cliente) => void;
   onQuitarCliente: () => void;
   onCrearCliente: (documento: string) => void;
+  /** El Bazar: precio por el color de la etiqueta. Vacío en las otras tiendas. */
+  colores?: { nombre: string; precio: number }[];
+  onColor?: (sku: string, color: string) => void;
 }) {
   const articulos = lineas.reduce((n, l) => n + l.cantidad, 0);
 
@@ -101,6 +106,44 @@ export function CarritoPanel({
                   %
                 </button>
               </div>
+
+              {colores.length > 0 && !l.descuentoPct && (
+                // EL COLOR DE LA ETIQUETA. Sin color la prenda va a su precio
+                // normal: se avisa para que no se cobre de más por olvido.
+                <div className="mt-2">
+                  <div className="flex gap-1.5" role="group" aria-label={`Color de la etiqueta de ${l.sku}`}>
+                    {colores.map((c) => {
+                      const puesto = l.color === c.nombre;
+                      return (
+                        <button
+                          key={c.nombre}
+                          onClick={() => onColor?.(l.sku, c.nombre)}
+                          aria-pressed={puesto}
+                          className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-[var(--pos-r-sm)] border px-1 text-[12px] transition-colors duration-[var(--pos-transicion)]"
+                          style={{
+                            borderColor: puesto ? COLOR_ETIQUETA[c.nombre.toUpperCase()] ?? "var(--pos-700)" : "var(--pos-divider)",
+                            borderWidth: puesto ? 2 : 1,
+                            background: puesto ? "var(--pos-100)" : undefined,
+                            fontWeight: puesto ? 600 : 400,
+                          }}
+                        >
+                          <span
+                            aria-hidden
+                            className="inline-block h-3 w-3 shrink-0 rounded-full"
+                            style={{ background: COLOR_ETIQUETA[c.nombre.toUpperCase()] ?? "var(--pos-600)" }}
+                          />
+                          <span className="truncate">{formatear(c.precio)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {!l.color && (
+                    <p className="mt-1 text-[12px]" style={{ color: "var(--pos-700)" }}>
+                      Escoge el color de la etiqueta. Sin color va a su precio normal.
+                    </p>
+                  )}
+                </div>
+              )}
 
               {l.descuentoPct ? (
                 <p className="mt-1.5 text-[12px]" style={{ color: "var(--pos-700)" }}>
@@ -197,6 +240,13 @@ function Fila({ etiqueta, valor, tenue }: { etiqueta: string; valor: number; ten
     </div>
   );
 }
+
+/** El color que se pinta en el botón, por el nombre del color de la etiqueta. */
+const COLOR_ETIQUETA: Record<string, string> = {
+  ROJO: "#D92D20",
+  AMARILLO: "#EAB308",
+  VERDE: "#16A34A",
+};
 
 function Paso({ onClick, children, etiqueta }: { onClick: () => void; children: React.ReactNode; etiqueta: string }) {
   return (
