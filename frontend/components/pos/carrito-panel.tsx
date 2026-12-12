@@ -2,7 +2,7 @@
 
 import { BuscadorCliente } from "@/components/pos/buscador-cliente";
 import { formatear } from "@/lib/pos/dinero";
-import type { LineaCarrito } from "@/lib/pos/carrito";
+import { claveDe, type LineaCarrito } from "@/lib/pos/carrito";
 import { descuentoDeLinea } from "@/lib/pos/promo";
 import type { Cliente } from "@/lib/pos/api";
 
@@ -77,7 +77,7 @@ export function CarritoPanel({
         ) : (
           lineas.map((l) => (
             <div
-              key={l.sku}
+              key={claveDe(l)}
               className="border-b py-2.5"
               style={{ borderColor: "var(--pos-divider)" }}
             >
@@ -94,11 +94,11 @@ export function CarritoPanel({
               </div>
 
               <div className="mt-2 flex items-center gap-1.5">
-                <Paso onClick={() => onCantidad(l.sku, l.cantidad - 1)} etiqueta={`Quitar una unidad de ${l.sku}`}>−</Paso>
+                <Paso onClick={() => onCantidad(claveDe(l), l.cantidad - 1)} etiqueta={`Quitar una unidad de ${l.sku}`}>−</Paso>
                 <span className="tabular w-6 text-center text-[13px]">{l.cantidad}</span>
-                <Paso onClick={() => onCantidad(l.sku, l.cantidad + 1)} etiqueta={`Agregar una unidad de ${l.sku}`}>+</Paso>
+                <Paso onClick={() => onCantidad(claveDe(l), l.cantidad + 1)} etiqueta={`Agregar una unidad de ${l.sku}`}>+</Paso>
                 <button
-                  onClick={() => onDescuento(l.sku)}
+                  onClick={() => onDescuento(claveDe(l))}
                   aria-label={`Aplicar descuento a ${l.sku}`}
                   className="ml-1 h-11 min-w-11 rounded-[var(--pos-r-sm)] border px-2 text-[13px] transition-colors duration-[var(--pos-transicion)] hover:bg-[var(--pos-100)]"
                   style={{ borderColor: "var(--pos-divider)", color: "var(--pos-700)" }}
@@ -117,7 +117,7 @@ export function CarritoPanel({
                       return (
                         <button
                           key={c.nombre}
-                          onClick={() => onColor?.(l.sku, c.nombre)}
+                          onClick={() => onColor?.(claveDe(l), c.nombre)}
                           aria-pressed={puesto}
                           className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-[var(--pos-r-sm)] border px-1 text-[12px] transition-colors duration-[var(--pos-transicion)]"
                           style={{

@@ -425,6 +425,9 @@ async def _armar(entrada: VentaEntrada, uow, usuario_id: str) -> tuple:
     fijo = next((p for p in promos if p["tipo"] == "precio_por_color"), None)
     precio_color = {str(k).strip().upper(): (str(k), int(v))
                     for k, v in ((fijo or {}).get("precios") or {}).items()}
+    # POR LÍNEA, no por código: una SEGUNDA SKINNY roja y otra verde son el
+    # mismo código dos veces en la misma venta (Sebastián, 2026-12-11). Por
+    # código, el segundo color pisaba al primero.
     promo_fijo: dict = {}
     promo_pct: dict = {}
     for l in marcadas:
@@ -442,7 +445,7 @@ async def _armar(entrada: VentaEntrada, uow, usuario_id: str) -> tuple:
                     f"({', '.join(n for n, _ in precio_color.values())}).")
             rebaja = max(int(l.precio_unitario_centavos) - precio, 0) * int(l.cantidad)
             if rebaja:
-                promo_fijo[l.sku] = (p, rebaja, f"{nombre} "
+                promo_fijo[id(l)] = (p, rebaja, f"{nombre} "
                                      f"{Dinero(precio, entrada.moneda).formateado()}")
             continue
         if p["tipo"] not in ("porcentaje", "porcentaje_por_referencia") or a_mano(l):
@@ -516,8 +519,8 @@ async def _armar(entrada: VentaEntrada, uow, usuario_id: str) -> tuple:
                                 motivo=segunda["nombre"]),
                 tope_de_quien_aplica=Decimal(100),
                 aplicado_por=f"promocion:{segunda['id']}")
-        elif entrada_linea.promocion_id and entrada_linea.sku in promo_fijo:
-            p, rebaja, motivo = promo_fijo.pop(entrada_linea.sku)
+        elif entrada_linea.promocion_id and id(entrada_linea) in promo_fijo:
+            p, rebaja, motivo = promo_fijo.pop(id(entrada_linea))
             venta.aplicar_descuento_linea(
                 linea.numero,
                 Descuento.valor(Dinero(rebaja, entrada.moneda), motivo=motivo),

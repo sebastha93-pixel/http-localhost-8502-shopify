@@ -72,7 +72,7 @@ import {
 import { armarTirillaLocal } from "@/lib/pos/tirilla-local";
 import { arrancarCola, sincronizar, usarNumerador } from "@/lib/pos/sincronizacion";
 import { ivaDe } from "@/lib/pos/dinero";
-import type { LineaCarrito } from "@/lib/pos/carrito";
+import { claveDe, type LineaCarrito } from "@/lib/pos/carrito";
 import { comoReferencias, ENTREGA_VACIA } from "@/lib/pos/envio";
 
 // Ni la caja ni el turno se cablean en variables. La caja la aprende el equipo
@@ -362,10 +362,14 @@ function PantallaVenta({ CAJA, onOtraCaja }: {
 
   const agregar = useCallback((r: Referencia, t: Talla) => {
     setLineas((prev) => {
-      const i = prev.findIndex((l) => l.sku === t.sku);
+      // Se suma a la línea de ese código que AÚN NO tiene color. Si la que
+      // hay ya lo tiene (el Bazar), la prenda entra en una línea nueva para
+      // que lleve el suyo: una skinny roja y otra verde, en la misma venta.
+      const i = prev.findIndex((l) => l.sku === t.sku && !l.color);
+      const yaVa = prev.filter((l) => l.sku === t.sku).reduce((n, l) => n + l.cantidad, 0);
       // De la tienda en línea no se vende más de lo que hay: no hay prenda en
       // la mano que desmienta al sistema. (El servidor lo vuelve a mirar.)
-      if (r.precio_lista_centavos !== undefined && t.disponible <= (i >= 0 ? prev[i].cantidad : 0)) {
+      if (r.precio_lista_centavos !== undefined && t.disponible <= yaVa) {
         setAviso(t.disponible <= 0
           ? `La talla ${t.talla} está agotada en la tienda en línea.`
           : `De la talla ${t.talla} sólo hay ${t.disponible} en la tienda en línea.`);
@@ -380,6 +384,7 @@ function PantallaVenta({ CAJA, onOtraCaja }: {
         ...prev,
         {
           sku: t.sku,
+          ...(prev.some((l) => l.sku === t.sku) ? { clave: `${t.sku}#${nuevoUlid()}` } : {}),
           descripcion: r.nombre,
           talla: t.talla,
           cantidad: 1,
@@ -562,15 +567,15 @@ function PantallaVenta({ CAJA, onOtraCaja }: {
   }, [hayDialogo, fase]);
 
   // El color de la etiqueta (el Bazar): tocar el mismo color lo quita.
-  const cambiarColor = (sku: string, color: string) =>
-    setLineas((prev) => prev.map((l) => l.sku !== sku ? l
+  const cambiarColor = (clave: string, color: string) =>
+    setLineas((prev) => prev.map((l) => claveDe(l) !== clave ? l
       : { ...l, color: l.color === color ? undefined : color }));
 
-  const cambiarCantidad = (sku: string, cantidad: number) =>
+  const cambiarCantidad = (clave: string, cantidad: number) =>
     setLineas((prev) =>
       cantidad <= 0
-        ? prev.filter((l) => l.sku !== sku)
-        : prev.map((l) => (l.sku === sku ? { ...l, cantidad } : l)),
+        ? prev.filter((l) => claveDe(l) !== clave)
+        : prev.map((l) => (claveDe(l) === clave ? { ...l, cantidad } : l)),
     );
 
   // ── Descuentos ─────────────────────────────────────────────────────────
@@ -584,7 +589,7 @@ function PantallaVenta({ CAJA, onOtraCaja }: {
   // entre alguien con más tope. El servidor lo comprueba igual contra la base
   // (el tope ya no viaja en la petición), así que esto es cortesía, no la
   // barrera.
-  function aplicarDescuento(sku: string, pct: number, motivo: string) {
+  function aplicarDescuento(clave: string, pct: number, motivo: string) {
     setDescontando(null);
     if (pct > TOPE) {
       setAviso(
@@ -595,7 +600,7 @@ function PantallaVenta({ CAJA, onOtraCaja }: {
     setAviso(null);
     setLineas((prev) =>
       prev.map((l) =>
-        l.sku === sku
+        claveDe(l) === clave
           ? { ...l, descuentoPct: pct, descuentoMotivo: motivo, autorizadoPor: null }
           : l,
       ),
@@ -1175,10 +1180,10 @@ function PantallaVenta({ CAJA, onOtraCaja }: {
 
       {descontando && (
         <DialogoDescuento
-          sku={descontando}
+          sku={lineas.find((l) => claveDe(l) === descontando)?.sku ?? descontando}
           base={
-            (lineas.find((l) => l.sku === descontando)?.precioConIva ?? 0) *
-            (lineas.find((l) => l.sku === descontando)?.cantidad ?? 1)
+            (lineas.find((l) => claveDe(l) === descontando)?.precioConIva ?? 0) *
+            (lineas.find((l) => claveDe(l) === descontando)?.cantidad ?? 1)
           }
           tope={TOPE}
           onCancelar={() => setDescontando(null)}
